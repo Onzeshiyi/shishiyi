@@ -49,3 +49,10 @@ shi 的 Loon 插件与规则索引。只收录「还能用、还在维护」的�
 
 - `DOMAIN-SUFFIX,zijieapi.com,DIRECT` — 字节接口直连
 - `DOMAIN-KEYWORD,reading-ad.qznovelvod.com,REJECT` — 红果短剧广告拦截
+
+
+## 自用插件
+
+- [红果短剧去广告 Loon 插件（hgdj.lpx）](Loon/hgdj.lpx) — 75 条实测规则（来自 abclq/home-dns-adblock，2026-10 抓包）；拦红果短剧/番茄/字节系广告与埋点，白名单保护正片 CDN / 图床 / 核心 API。
+  - raw: https://raw.githubusercontent.com/Onzeshiyi/shishiyi/main/Loon/hgdj.lpx
+  - CDN: https://fastly.jsdelivr.net/gh/Onzeshiyi/shishiyi@main/Loon/hgdj.lpx
