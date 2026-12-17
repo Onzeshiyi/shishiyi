@@ -93,3 +93,8 @@ DOMAIN-SUFFIX,ads-vp5.xhscdn.com,REJECT
 # ===== DoH 加固：防止 App 用加密 DNS 绕过 =====
 DOMAIN-SUFFIX,doh.pub,REJECT
 DOMAIN-SUFFIX,dns.alidns.com,REJECT
+
+
+# ===== 字节接口直连 =====
+# 必须放在上面广告 REJECT 之后：ads*/tnc*/minigame* 先被拦，剩下的 *.zijieapi.com 走直连（绕国外会卡视频）
+DOMAIN-SUFFIX,zijieapi.com,DIRECT
