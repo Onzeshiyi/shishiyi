@@ -1,5 +1,5 @@
 #!name = 红果短剧去广告
-#!desc = 红果短剧/番茄/字节系 广告·埋点域名拦截。规则来自 2026-10 实机抓包（abclq/home-dns-adblock），白名单保护正片 CDN / 图床 / 核心 API。
+#!desc = 红果短剧/番茄/字节系广告与埋点域名拦截，末尾字节接口直连。规则来自 2026-10 实机抓包（abclq/home-dns-adblock）；不拦正片 *-reading-video 与正片签名 -novel-sign。装本插件后请删本地 DOMAIN-SUFFIX,zijieapi.com,DIRECT（本地优先会放行广告子域）。含友盟/小米/小红书第三方埋点拦截。
 #!author = abclq/home-dns-adblock · Loon 插件整理
 #!homepage = https://github.com/abclq/home-dns-adblock
 #!system = iOS,iPadOS
@@ -74,10 +74,6 @@ DOMAIN-SUFFIX,dig.bdurl.net,REJECT
 DOMAIN-SUFFIX,l2-toutiao-quic-ipv6-ml.gslb.ksyuncdn.com,REJECT
 DOMAIN-SUFFIX,activity-ag.awemeughun.com,REJECT
 DOMAIN-SUFFIX,sf3-ttcdn-tos.pstatp.com,REJECT
-DOMAIN-SUFFIX,webcast5-open-hl.douyin.com,REJECT
-DOMAIN-SUFFIX,webcast5-open-hl.douyin.com.c.dsa.cdnbuild.net,REJECT
-DOMAIN-SUFFIX,msync-im1-vip6-std.easemob.com,REJECT
-DOMAIN-SUFFIX,apd-pcdnwxlogin.teg.tencent-cloud.net,REJECT
 DOMAIN-SUFFIX,api.iegadp.qq.com,REJECT
 # ===== 第三方埋点（友盟 / 腾讯 / 小米 / 小红书）=====
 DOMAIN-SUFFIX,aeventlog.beacon.qq.com,REJECT
@@ -90,10 +86,6 @@ DOMAIN-SUFFIX,lng.xiaohongshu.com,REJECT
 DOMAIN-SUFFIX,apm-native.xiaohongshu.com,REJECT
 DOMAIN-SUFFIX,spider-tracker.xiaohongshu.com,REJECT
 DOMAIN-SUFFIX,ads-vp5.xhscdn.com,REJECT
-# ===== DoH 加固：防止 App 用加密 DNS 绕过 =====
-DOMAIN-SUFFIX,doh.pub,REJECT
-DOMAIN-SUFFIX,dns.alidns.com,REJECT
-
 
 # ===== 字节接口直连 =====
 # 必须放在上面广告 REJECT 之后：ads*/tnc*/minigame* 先被拦，剩下的 *.zijieapi.com 走直连（绕国外会卡视频）
