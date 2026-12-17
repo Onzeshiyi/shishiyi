@@ -47,7 +47,7 @@ shi 的 Loon 插件与规则索引。只收录「还能用、还在维护」的�
 
 ## 本地规则备忘
 
-- `DOMAIN-SUFFIX,zijieapi.com,DIRECT` — 字节接口直连
+- ~~`DOMAIN-SUFFIX,zijieapi.com,DIRECT`~~ — 已移进 Loon 插件末尾（排在广告 REJECT 之后）；**本地这条要删掉**（本地规则优先，会抢在插件前面放行广告子域）
 - `DOMAIN-KEYWORD,reading-ad.qznovelvod.com,REJECT` — 红果短剧广告拦截
 
 
