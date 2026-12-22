@@ -3,7 +3,7 @@
 #!author = abclq/home-dns-adblock · Loon 插件整理
 #!homepage = https://github.com/abclq/home-dns-adblock
 #!system = iOS,iPadOS
-#!date = 2026-12-17
+#!date = 2026-12-22
 #!tag = 去广告,红果短剧
 
 [Rule]
@@ -88,6 +88,12 @@ DOMAIN-SUFFIX,lng.xiaohongshu.com,REJECT
 DOMAIN-SUFFIX,apm-native.xiaohongshu.com,REJECT
 DOMAIN-SUFFIX,spider-tracker.xiaohongshu.com,REJECT
 DOMAIN-SUFFIX,ads-vp5.xhscdn.com,REJECT
+
+# ===== 字节埋点快拒（2026-12-21/22 实机：原落到末尾 DIRECT 后被 AdGuard DNS 层拦、App 反复重试；规则层 REJECT 让其立刻失败，不放行新东西）=====
+DOMAIN-SUFFIX,mssdk.zijieapi.com,REJECT
+DOMAIN-SUFFIX,polaris.zijieapi.com,REJECT
+DOMAIN-SUFFIX,timon.zijieapi.com,REJECT
+DOMAIN-SUFFIX,vcs.zijieapi.com,REJECT
 
 # ===== 字节接口直连 =====
 # 必须放在上面广告 REJECT 之后：ads*/tnc*/minigame* 先被拦，剩下的 *.zijieapi.com 走直连（绕国外会卡视频）
