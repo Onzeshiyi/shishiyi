@@ -1,0 +1,17 @@
+#!name=京东开屏去广告（自写）
+#!desc=shi 自用：清理京东开屏广告配置，拦截开屏素材域名
+#!author=shi / Muse
+#!tag=去广告,京东
+#!loon_version=3.5.1(998)
+
+[Rule]
+DOMAIN-SUFFIX,imgcps.jd.com,REJECT
+DOMAIN,imgcps1.jd.com,REJECT
+DOMAIN,imgcps2.jd.com,REJECT
+DOMAIN,imgcps3.jd.com,REJECT
+
+[Rewrite]
+response if ${url} ~= /^https:\/\/api\.m\.jd\.com\/client\.action/i then response.json.jq("walk(if type==\"object\" then with_entries(select(.key | test(\"splash|startimage|openscreen|bootad|advert\"; \"i\") | not)) else . end)")
+
+[MitM]
+hostname=api.m.jd.com
