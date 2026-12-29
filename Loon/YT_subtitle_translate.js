@@ -1,15 +1,11 @@
-// YouTube subtitle self-translate: intercept timedtext response, translate via Google GTX free endpoint
-// Only for original-language tracks; skips already-Chinese
+// YouTube subtitle self-translate via Microsoft Edge translate endpoint
 const url = $request.url;
-if (/[?&]tlang=/.test(url)) { $done({}); }
-else if (/[?&]lang=zh/.test(url)) { $done({}); }
+if (/[?&]tlang=/.test(url) || /[?&]lang=zh/.test(url)) { $done({}); }
 else {
-  let body = $response.body;
   try {
-    const data = JSON.parse(body);
+    const data = JSON.parse($response.body);
     const events = data.events || [];
-    const texts = [];
-    const idx = [];
+    const texts = [], idx = [];
     events.forEach((e,i)=>{
       if(e.segs){
         const t = e.segs.map(s=>s.utf8||'').join('').trim();
@@ -18,17 +14,18 @@ else {
     });
     if(!texts.length){ $done({}); }
     else {
-      // batch translate with separator
-      const joined = texts.join('\n');
-      const api = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=' + encodeURIComponent(joined.slice(0,4500));
-      $httpClient.get(api, (err, resp, data2)=>{
+      const batch = texts.slice(0,80);
+      $httpClient.post({
+        url: 'https://edge.microsoft.com/translate/translatetext?from=en&to=zh-Hans',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(batch)
+      }, (err, resp, data2)=>{
         if(err || !data2){ $done({}); return; }
         try{
           const tr = JSON.parse(data2);
-          const out = tr[0].map(x=>x[0]).join('');
-          const lines = out.split('\n');
-          idx.forEach((ei,k)=>{
-            if(lines[k]) events[ei].segs = [{utf8: lines[k]}];
+          tr.forEach((item,k)=>{
+            const txt = item.translations && item.translations[0] && item.translations[0].text;
+            if(txt && idx[k] !== undefined) events[idx[k]].segs = [{utf8: txt}];
           });
           $done({body: JSON.stringify(data)});
         }catch(e){ $done({}); }
