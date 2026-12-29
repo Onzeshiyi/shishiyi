@@ -1,10 +1,10 @@
-#!name=YouTube 字幕自译（Muse 自写）
-#!desc=取原文字幕自己翻译成中文，绕开 YouTube 翻译字幕限流。只对带 CC 的视频有效。
-#!author=Muse
-#!homepage=https://github.com/Onzeshiyi/shishiyi
+#!name = YouTube 字幕自译
+#!desc = 取原文字幕自己翻译成中文，绕开 YouTube 翻译字幕限流。字幕选 English 显示中文。
+#!author = Muse
+#!loon_version = 3.5.1(983)
 
 [Script]
-http-response ^https?:\/\/www\.youtube\.com\/api\/timedtext script-path=https://raw.githubusercontent.com/Onzeshiyi/shishiyi/main/Loon/YT_subtitle_translate.js, requires-body=true, tag=YT字幕自译
+http-response ^https:\/\/(?:www\.|m\.)?youtube\.com\/api\/timedtext script-path=https://raw.githubusercontent.com/Onzeshiyi/shishiyi/main/Loon/YT_subtitle_translate.js,requires-body=true,timeout=15,tag=YT字幕自译
 
 [Mitm]
-hostname = www.youtube.com
+hostname = www.youtube.com, m.youtube.com, youtube.com
