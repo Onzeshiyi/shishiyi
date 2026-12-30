@@ -1,0 +1,31 @@
+#!name=喜马拉雅开屏自写
+#!desc=综合版：football广告配置删除+SDK域名拦截+开屏接口空响应（2026-12-31）
+#!author=shi/Muse
+[Rule]
+DOMAIN-SUFFIX,ad.ximalaya.com,REJECT
+DOMAIN-SUFFIX,adse.ximalaya.com,REJECT
+DOMAIN-SUFFIX,adse-v2.ximalaya.com,REJECT
+DOMAIN-SUFFIX,adsehera.ximalaya.com,REJECT
+DOMAIN-SUFFIX,adbehavior.ximalaya.com,REJECT
+DOMAIN-SUFFIX,open.ximalaya.com,REJECT
+DOMAIN-SUFFIX,upos-app.ximalaya.com,REJECT
+DOMAIN-SUFFIX,xdcs-collector.ximalaya.com,REJECT
+DOMAIN,tmeadkg.y.qq.com,REJECT
+DOMAIN,mon.toutiaocloud.com,REJECT
+DOMAIN,tnc3-alisc1.zijieapi.com,REJECT
+DOMAIN-SUFFIX,bvglb.com,REJECT
+DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
+DOMAIN-SUFFIX,pangolin-sdk-toutiao1.com,REJECT
+DOMAIN-SUFFIX,pangolin-sdk-toutiao-b.com,REJECT
+DOMAIN-SUFFIX,gdt.qq.com,REJECT
+DOMAIN-SUFFIX,gdtimg.com,REJECT
+DOMAIN-SUFFIX,toutiaoapi.com,REJECT
+DOMAIN-SUFFIX,snssdk.com,REJECT
+
+[Rewrite]
+response if ${url} ~= /^https:\/\/(mobile|mobilehera|mobwsa)\.ximalaya\.com\/football-portal\/diff2\/batch\?/i then response.json.delete(["json.ad", "json.toc"])
+request if ${url} ~= /^https:\/\/(mobile|mobilehera|mobwsa)\.ximalaya\.com\/api\/v\d+\/adRealTime\/?(\?|$)/i then reject_dict(200)
+response if ${url} ~= /^https:\/\/(mobile|mobilehera|mobwsa)\.ximalaya\.com\/mobile-resource-position\/resource\/advertising\//i then response.body.mock("json", "{\"ret\":0,\"msg\":\"\",\"data\":[]}", 200)
+response if ${url} ~= /^https:\/\/(mobile|mobilehera|mobwsa)\.ximalaya\.com\/focus-mobile\/focusPic\//i then response.json.jq("if (.header|type)==\"array\" then (.header[]|select(type==\"object\" and (.item|type)==\"object\" and (.item.list|type)==\"array\")|.item.list[]|select(type==\"object\" and (.data|type)==\"array\")|.data) |= map(select((type==\"object\" and (.isAd|IN(true,1)))|not)) else . end")
+[MitM]
+hostname=mobwsa.ximalaya.com, mobile.ximalaya.com, mobilehera.ximalaya.com
