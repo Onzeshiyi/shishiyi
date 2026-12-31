@@ -595,25 +595,44 @@ try {
     const finishReq = () => $done(fixedReq ? { body: new Uint8Array(fixedReq) } : {});
     prefetchTracks(trackIdsFromText(dec(rbytes)), finishReq);
   } else if (/scrollsita\/v\d+\/scroll\//.test($request.url)) {
-    // 播放页下方卡片列表：广告条目带 aet 追踪链接/npv-scroll 标记，整条删掉，其余卡片保留
+    // 播放页下方卡片列表：广告条目带 aet 追踪链接/npv-scroll 标记，整条删掉，其余卡片保留。
+    // 证据 2026-12-31 抓包对比（381 原生 vs 389 注入）：歌词预览卡就是 scroll 的一条
+    // entry——原生歌 entry{5:{1:spotify:track:<id>},23:{1:spotify:section:0JQ5DB6s3cssW5Bo6cGq21}}，
+    // 无歌词歌服务端只下发 entry{4:{track+artist},23:{section:...Gq1O}}（关于艺人），
+    // 没有 field5 条目，客户端就不建歌词卡区；previewLines/has_lyrics 翻得再对也无卡。
+    // remote-config 里 ios-feature-lyrics/readalong 相关开关实测全为 1，不是开关问题。
+    // 修复：scroll 里没有 field5 条目时，按原生形态在最前面补一条歌词卡 entry，
+    // 歌词内容仍由 color-lyrics 注入（previewLines）填充。
     const b1 = $response.body;
     const bytes1 = b1 instanceof Uint8Array ? b1 : new Uint8Array(b1 || []);
     const top1 = parseFields(bytes1);
+    const scrollTrackId = ($request.url.match(/scroll\/spotify:track:(\w+)/) || [])[1] || '';
     let changed = false;
     const out1 = [];
     top1.forEach(f => {
       if (f.no === 1 && f.wt === 2) {
         const entries = parseFields(f.data);
         const kept = [];
+        let hasLyricsEntry = false;
         entries.forEach(e => {
           const txt = e.wt === 2 ? dec(e.data) : '';
           if (txt.indexOf('aet.spotify.com') >= 0 || txt.indexOf('npv-scroll') >= 0) { changed = true; return; }
+          try {
+            if (parseFields(e.data).some(x => x.no === 5 && x.wt === 2)) hasLyricsEntry = true;
+          } catch (err) {}
           kept.push(...e.raw);
         });
+        if (scrollTrackId && !hasLyricsEntry) {
+          const lyricsEntry = [
+            ...fieldBytes(5, fieldString(1, 'spotify:track:' + scrollTrackId)),
+            ...fieldBytes(23, fieldString(1, 'spotify:section:0JQ5DB6s3cssW5Bo6cGq21'))
+          ];
+          kept.unshift(...fieldBytes(1, lyricsEntry));
+          changed = true;
+        }
         out1.push(...fieldBytes(1, kept));
       } else out1.push(...f.raw);
     });
-    // scroll 不再阻塞预取（太晚，卡片区已定型）；预取已提前到 ext-meta/searchview
     $done(changed ? { body: new Uint8Array(out1) } : {});
   } else if (/extended-metadata|\/metadata\/4\/|playlist\/v2\/|connect-state\/v1\/|collection\/v2\/|searchview\/v\d+\/|casita\/v\d+\//.test($request.url)) {
     const b0 = $response.body;
