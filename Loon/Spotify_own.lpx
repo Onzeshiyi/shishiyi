@@ -13,7 +13,9 @@ AND,((DOMAIN-SUFFIX,spotify.com),(PROTOCOL,QUIC)),REJECT
 ^https:\/\/(spclient\.wg|.*-spclient)\.spotify\.com(:443)?\/pendragon reject-dict
 
 [Script]
-http-response ^https?:\/\/(.+-spclient|spclient\.wg)\.spotify\.com(:443)?\/color-lyrics\/v2\/track\/\w+ script-path=https://cdn.jsdelivr.net/gh/Onzeshiyi/shishiyi@main/Loon/Spotify_own.js,requires-body=true,binary-body-mode=true,timeout=30,tag=Spotify自写歌词
+http-response ^https?:\/\/(.+-spclient|spclient\.wg)\.spotify\.com(:443)?\/color-lyrics\/v2\/track\/\w+ script-path=https://raw.githubusercontent.com/Onzeshiyi/shishiyi/main/Loon/Spotify_own.js,requires-body=true,binary-body-mode=true,timeout=30,tag=Spotify自写歌词
+
+http-response ^https?:\/\/(.+-spclient|spclient\.wg)\.spotify\.com(:443)?\/(extended-metadata\/v0\/extended-metadata|metadata\/4\/track\/) script-path=https://raw.githubusercontent.com/Onzeshiyi/shishiyi/main/Loon/Spotify_own.js,requires-body=true,binary-body-mode=true,timeout=10,tag=Spotify自写hasLyrics
 
 [Mitm]
 hostname = spclient.wg.spotify.com, *spclient.spotify.com, api.spotify.com

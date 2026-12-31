@@ -168,6 +168,43 @@ function fetchLrclib(name, artist, durationMs, cb) {
   });
 }
 
+
+// ---------- has_lyrics 强制开启（无歌词歌也显示歌词卡片）----------
+// Track protobuf: 1:gid(16B) 2:name 3:album 4:artist 7:duration 18:has_lyrics
+function isTrackLike(fields) {
+  const gid = fields.find(f => f.no === 1 && f.wt === 2);
+  const name = fields.find(f => f.no === 2 && f.wt === 2);
+  const dur = fields.find(f => f.no === 7 && f.wt === 0);
+  const albArt = fields.some(f => (f.no === 3 || f.no === 4) && f.wt === 2);
+  return gid && gid.data.length === 16 && name && name.data.length > 0 && dur && dur.v > 1000 && albArt;
+}
+function forceHasLyrics(bytes, depth) {
+  if (depth > 8 || bytes.length > 2000000) return null;
+  let fields;
+  try { fields = parseFields(bytes); } catch (e) { return null; }
+  if (!fields.length) return null;
+  if (isTrackLike(fields)) {
+    const out = [];
+    let done18 = false;
+    fields.forEach(f => {
+      if (f.no === 18 && f.wt === 0) { if (!done18) { out.push(...fieldVarint(18, 1)); done18 = true; } }
+      else out.push(...f.raw);
+    });
+    if (!done18) out.push(...fieldVarint(18, 1));
+    return out;
+  }
+  let changed = false;
+  const out = [];
+  fields.forEach(f => {
+    if (f.wt === 2 && f.data.length > 2) {
+      const sub = forceHasLyrics(f.data, depth + 1);
+      if (sub) { changed = true; out.push(...fieldBytes(f.no, sub)); return; }
+    }
+    out.push(...f.raw);
+  });
+  return changed ? out : null;
+}
+
 // ---------- 主流程 ----------
 function handleNoLyrics() {
   const headers = {};
@@ -196,6 +233,18 @@ function handleNoLyrics() {
 }
 
 try {
+  if (/extended-metadata|\/metadata\/4\//.test($request.url)) {
+    const b0 = $response.body;
+    const bytes0 = b0 instanceof Uint8Array ? b0 : new Uint8Array(b0 || []);
+    // JSON 形态直接改 has_lyrics
+    const txt0 = dec(bytes0);
+    if (txt0.indexOf('has_lyrics') >= 0) {
+      $done({ body: txt0.replace(/"has_lyrics"\s*:\s*false/g, '"has_lyrics":true') });
+    } else {
+      const fixed = forceHasLyrics(bytes0, 0);
+      $done(fixed ? { body: new Uint8Array(fixed) } : {});
+    }
+  } else {
   const body = $response.body;
   const bytes = body instanceof Uint8Array ? body : new Uint8Array(body || []);
   if (status !== 200 || !bytes.length) { handleNoLyrics(); }
@@ -254,6 +303,7 @@ try {
         });
       }
     }
+  }
   }
 } catch (e) {
   console.log('SpotifyOwn error: ' + e.message);
