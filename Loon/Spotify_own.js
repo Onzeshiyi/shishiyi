@@ -344,6 +344,54 @@ function rewriteExtMetaRequest(bytes) {
   return changed ? out : null;
 }
 
+// ext-meta 响应：kind10 组里把 has_lyrics 翻 1，并改 etag。
+// 证据：请求脚本命中、响应下载量变大，但客户端仍不请求 color-lyrics。
+// 服务端 etag 是原内容哈希，翻字段后 etag 不变，客户端按 etag 判缓存未变会丢弃新数据；
+// 改 etag 逼客户端当新数据写入缓存。
+function rewriteExtMetaResponse(bytes) {
+  let top;
+  try { top = parseFields(bytes); } catch (e) { return null; }
+  let changed = false;
+  const out = [];
+  top.forEach(g => {
+    if (g.no !== 2 || g.wt !== 2) { out.push(...g.raw); return; }
+    let grp;
+    try { grp = parseFields(g.data); } catch (e) { out.push(...g.raw); return; }
+    const kindF = grp.find(x => x.no === 2 && x.wt === 0);
+    if (!kindF || kindF.v !== 10) { out.push(...g.raw); return; }
+    const grpOut = [];
+    grp.forEach(x => {
+      if (x.no !== 3 || x.wt !== 2) { grpOut.push(...x.raw); return; }
+      let ent;
+      try { ent = parseFields(x.data); } catch (e) { grpOut.push(...x.raw); return; }
+      const entOut = [];
+      ent.forEach(y => {
+        if (y.no === 1 && y.wt === 2) {
+          // entity header: 1:status 2:etag 3:timestamp 4:ttl
+          let hdr;
+          try { hdr = parseFields(y.data); } catch (e) { entOut.push(...y.raw); return; }
+          const hdrOut = [];
+          hdr.forEach(h => {
+            if (h.no === 2 && h.wt === 2) {
+              const etag = dec(h.data);
+              if (etag.indexOf('-lyr1') < 0) { hdrOut.push(...fieldString(2, etag + '-lyr1')); changed = true; return; }
+            }
+            hdrOut.push(...h.raw);
+          });
+          entOut.push(...fieldBytes(1, hdrOut));
+        } else if (y.no === 3 && y.wt === 2) {
+          const fixed = forceHasLyrics(y.data, 0);
+          if (fixed) { entOut.push(...fieldBytes(3, fixed)); changed = true; }
+          else entOut.push(...y.raw);
+        } else entOut.push(...y.raw);
+      });
+      grpOut.push(...fieldBytes(3, entOut));
+    });
+    out.push(...fieldBytes(2, grpOut));
+  });
+  return changed ? out : null;
+}
+
 // ---------- 主流程 ----------
 function handleNoLyrics() {
   const headers = {};
@@ -401,10 +449,16 @@ try {
   } else if (/extended-metadata|\/metadata\/4\/|playlist\/v2\/|connect-state\/v1\/|collection\/v2\/|searchview\/v\d+\/|casita\/v\d+\//.test($request.url)) {
     const b0 = $response.body;
     const bytes0 = b0 instanceof Uint8Array ? b0 : new Uint8Array(b0 || []);
-    // JSON 形态直接改 has_lyrics / hasLyrics
+    // JSON 形态直接改 has_lyrics / hasLyrics（含字符串 "false" 与 lyrics_available 变体）
     const txt0 = dec(bytes0);
-    if (txt0.indexOf('has_lyrics') >= 0 || txt0.indexOf('hasLyrics') >= 0) {
-      $done({ body: txt0.replace(/"(has_lyrics|hasLyrics)"\s*:\s*false/g, '"$1":true') });
+    if (/has_lyrics|hasLyrics|lyrics_available|lyricsAvailable/.test(txt0)) {
+      $done({ body: txt0
+        .replace(/"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)"\s*:\s*false/g, '"$1":true')
+        .replace(/"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)"\s*:\s*"false"/g, '"$1":"true"') });
+    } else if (/extended-metadata/.test($request.url)) {
+      const fixedExt = rewriteExtMetaResponse(bytes0);
+      const fixed = fixedExt || forceHasLyrics(bytes0, 0);
+      $done(fixed ? { body: new Uint8Array(fixed) } : {});
     } else {
       const fixed = forceHasLyrics(bytes0, 0);
       $done(fixed ? { body: new Uint8Array(fixed) } : {});
