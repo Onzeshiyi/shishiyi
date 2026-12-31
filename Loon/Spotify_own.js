@@ -106,7 +106,7 @@ function isCreditLine(w, idx) {
   if ((idx === undefined || idx < 15) && /\s[-–—]\s/.test(s) && s.length <= 40) return true;
   return false;
 }
-function buildResponse(lines, translated, providerName, coverColor) {
+function buildResponse(lines, translated, providerName, coverColor, officialColor) {
   // lines: [{t:ms, w:words}]
   let lyrics = [];
   lyrics.push(...fieldVarint(1, lines.some(l => l.t > 0) ? 1 : 0));
@@ -151,7 +151,13 @@ function buildResponse(lines, translated, providerName, coverColor) {
   // 贴近播放页主题背景又保留色相；缓存里存的是原始主色，改变换即对旧歌生效。
   // 无封面色时用中性深灰，不再用旧蓝灰（0xff60769c，与酒红等主题明显不搭）
   let bg = (0xff3a3a3a) | 0, fg = -1, hi = -1;
-  if (coverColor && coverColor.length === 3) {
+  if (officialColor && officialColor.length === 3) {
+    // 官方 VisualIdentityTrait 配色（ext-meta kind179）backgroundBase：
+    // 与播放页背景同源同色系，严格按歌曲背景色直接用，不做任何变换。
+    const [r, g, b] = officialColor.map(v => Math.max(0, Math.min(255, Math.round(v))));
+    bg = (0xff000000 | (r << 16) | (g << 8) | b) | 0;
+    fg = (0.299 * r + 0.587 * g + 0.114 * b) < 140 ? -1 : -16777216; hi = -1;
+  } else if (coverColor && coverColor.length === 3) {
     let [r, g, b] = coverColor.map(v => Math.max(0, Math.min(255, v)) / 255);
     const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
     let h = 0;
@@ -502,9 +508,64 @@ function rewriteExtMetaRequest(bytes) {
       entOut.push(...fieldBytes(2, fieldVarint(1, 10)));
       changed = true;
     }
+    // kind179 VisualIdentityTrait：官方配色（播放页背景同源），追加查询拿 backgroundBase
+    if (uri.indexOf('spotify:track:') === 0 && kinds.indexOf(179) < 0) {
+      entOut.push(...fieldBytes(2, fieldVarint(1, 179)));
+      changed = true;
+    }
     out.push(...fieldBytes(2, entOut));
   });
   return changed ? out : null;
+}
+
+// ext-meta kind179 VisualIdentityTrait 官方配色提取并缓存。
+// 结构（抓包 399 实证）：group kind179 → entity{2:uri,3:Any{2:value}} →
+// value.1{1:images,2:extractedColorSet} → colorSet{1:minContrast,2:highContrast,
+// 3:higherContrast} 每档{1:backgroundBase,2:backgroundTintedBase,3:textBase,
+// 4:textBrightAccent,5:textSubdued}，每色{1:r,2:g,3:b,4:alpha}。
+// 取 highContrast.backgroundBase：与播放页背景同源同色系的官方暗调色。
+function cacheVisualColors(bytes) {
+  try {
+    parseFields(bytes).forEach(g => {
+      if (g.no !== 2 || g.wt !== 2) return;
+      const grp = parseFields(g.data);
+      const kindF = grp.find(x => x.no === 2 && x.wt === 0);
+      if (!kindF || kindF.v !== 179) return;
+      grp.filter(x => x.no === 3 && x.wt === 2).forEach(e => {
+        try {
+          const ent = parseFields(e.data);
+          const uriF = ent.find(x => x.no === 2 && x.wt === 2);
+          const uri = uriF ? dec(uriF.data) : '';
+          const id = (uri.match(/^spotify:track:(\w+)$/) || [])[1];
+          const anyF = ent.find(x => x.no === 3 && x.wt === 2);
+          if (!id || !anyF) return;
+          const any = parseFields(anyF.data);
+          const valF = any.find(x => x.no === 2 && x.wt === 2);
+          if (!valF) return;
+          const trait = parseFields(valF.data).find(x => x.no === 1 && x.wt === 2);
+          if (!trait) return;
+          const setF = parseFields(trait.data).find(x => x.no === 2 && x.wt === 2);
+          if (!setF) return;
+          const scheme = parseFields(setF.data).find(x => x.no === 2 && x.wt === 2);
+          if (!scheme) return;
+          const bgF = parseFields(scheme.data).find(x => x.no === 1 && x.wt === 2);
+          if (!bgF) return;
+          const rgba = parseFields(bgF.data);
+          const ch = n => { const f = rgba.find(x => x.no === n && x.wt === 0); return f ? f.v : null; };
+          const rgb = [ch(1), ch(2), ch(3)];
+          if (rgb.some(v => v === null || v > 255)) return;
+          $persistentStore.write(JSON.stringify(rgb), 'spotify-own-vcolor-' + id);
+        } catch (err) {}
+      });
+    });
+  } catch (e) {}
+}
+function readVisualColor(id) {
+  try {
+    const c = $persistentStore.read('spotify-own-vcolor-' + id);
+    const rgb = c && JSON.parse(c);
+    return (rgb && rgb.length === 3) ? rgb : null;
+  } catch (e) { return null; }
 }
 
 // ext-meta 响应：kind10 组里把 has_lyrics 翻 1，并改 etag。
@@ -925,7 +986,7 @@ function handleNoLyrics() {
       const j = JSON.parse(c); if (j.l) { j.lines=j.l.map(x=>({t:x[0],w:x[1]})); j.translated=j.tr||null; j.provider=j.p; }
       if (j.lines && j.lines.length >= 8) {
         const respondCached = color => {
-          const body0 = buildResponse(j.lines, j.translated || null, j.provider, color || null);
+          const body0 = buildResponse(j.lines, j.translated || null, j.provider, color || null, readVisualColor(trackId));
           const headers0 = Object.assign({}, $response.headers || {}, {
             'Content-Type': 'application/vnd.google.protobuf',
             'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -964,7 +1025,7 @@ function handleNoLyrics() {
       // Loon http-response 改状态/头/体是顶层 {status,headers,body}；
       // {response:{...}} 是 http-request 的假响应格式，用在这里 404 不会变成 200（2026-12-31 实证）。
       try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider, c: color, ct: color ? undefined : Date.now() }), extKey); } catch (e) {}
-      const body = buildResponse(lines, translated, provider, color);
+      const body = buildResponse(lines, translated, provider, color, readVisualColor(trackId));
       const headers = Object.assign({}, $response.headers || {}, {
         'Content-Type': 'application/vnd.google.protobuf',
         'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -1060,7 +1121,7 @@ try {
       else doneJson();
     } else {
       let fixed = null;
-      if (/extended-metadata/.test($request.url)) fixed = rewriteExtMetaResponse(bytes0);
+      if (/extended-metadata/.test($request.url)) { cacheVisualColors(bytes0); fixed = rewriteExtMetaResponse(bytes0); }
       if (!fixed) fixed = forceHasLyrics(bytes0, 0);
       const donePb = () => $done(fixed ? { body: new Uint8Array(fixed) } : {});
       if (prefetchSrc) prefetchTracks(trackIdsFromText(txt0), donePb);
