@@ -5,7 +5,7 @@
 //   LyricsLine{1:startTimeMs,2:words}  Alternative{1:language,2:lines[]}
 
 const trackId = ($request.url.match(/color-lyrics\/v2\/track\/(\w+)/) || [])[1] || '';
-const status = ($response && ($response.status || $response.statusCode)) || 200;
+const status = (typeof $response !== 'undefined' && $response && ($response.status || $response.statusCode)) || 200;
 
 // ---------- protobuf 基础 ----------
 function readVarint(b, i) {
@@ -307,6 +307,43 @@ function forceHasLyrics(bytes, depth) {
   return changed ? out : null;
 }
 
+// ---------- extended-metadata 请求改写 ----------
+// iOS 不主动请求 TRACK_V4(10) 元数据，has_lyrics 来自本地缓存、永不刷新。
+// 给每个 track 实体追加 TRACK_V4 查询并去掉 etag，逼服务端回全量 Track，
+// 响应侧再把 has_lyrics 翻成 1 写回客户端缓存。
+function rewriteExtMetaRequest(bytes) {
+  let top;
+  try { top = parseFields(bytes); } catch (e) { return null; }
+  let changed = false;
+  const out = [];
+  top.forEach(f => {
+    if (f.no !== 2 || f.wt !== 2) { out.push(...f.raw); return; }
+    let ent;
+    try { ent = parseFields(f.data); } catch (e) { out.push(...f.raw); return; }
+    const uriF = ent.find(x => x.no === 1 && x.wt === 2);
+    const uri = uriF ? dec(uriF.data) : '';
+    const kinds = [];
+    const entOut = [];
+    ent.forEach(x => {
+      if (x.no === 2 && x.wt === 2) {
+        let q;
+        try { q = parseFields(x.data); } catch (e) { entOut.push(...x.raw); return; }
+        const kindF = q.find(y => y.no === 1 && y.wt === 0);
+        if (kindF) kinds.push(kindF.v);
+        const qOut = [];
+        q.forEach(y => { if (y.no === 2) { changed = true; return; } qOut.push(...y.raw); });
+        entOut.push(...fieldBytes(2, qOut));
+      } else entOut.push(...x.raw);
+    });
+    if (uri.indexOf('spotify:track:') === 0 && kinds.indexOf(10) < 0) {
+      entOut.push(...fieldBytes(2, fieldVarint(1, 10)));
+      changed = true;
+    }
+    out.push(...fieldBytes(2, entOut));
+  });
+  return changed ? out : null;
+}
+
 // ---------- 主流程 ----------
 function handleNoLyrics() {
   const headers = {};
@@ -335,7 +372,13 @@ function handleNoLyrics() {
 }
 
 try {
-  if (/scrollsita\/v\d+\/scroll\//.test($request.url)) {
+  if (typeof $response === 'undefined' || !$response) {
+    // http-request：extended-metadata 请求改写
+    const rb = $request.body;
+    const rbytes = rb instanceof Uint8Array ? rb : new Uint8Array(rb || []);
+    const fixedReq = rbytes.length ? rewriteExtMetaRequest(rbytes) : null;
+    $done(fixedReq ? { body: new Uint8Array(fixedReq) } : {});
+  } else if (/scrollsita\/v\d+\/scroll\//.test($request.url)) {
     // 播放页下方卡片列表：广告条目带 aet 追踪链接/npv-scroll 标记，整条删掉，其余卡片保留
     const b1 = $response.body;
     const bytes1 = b1 instanceof Uint8Array ? b1 : new Uint8Array(b1 || []);
@@ -355,13 +398,13 @@ try {
       } else out1.push(...f.raw);
     });
     $done(changed ? { body: new Uint8Array(out1) } : {});
-  } else if (/extended-metadata|\/metadata\/4\/|playlist\/v2\/|connect-state\/v1\/|collection\/v2\//.test($request.url)) {
+  } else if (/extended-metadata|\/metadata\/4\/|playlist\/v2\/|connect-state\/v1\/|collection\/v2\/|searchview\/v\d+\/|casita\/v\d+\//.test($request.url)) {
     const b0 = $response.body;
     const bytes0 = b0 instanceof Uint8Array ? b0 : new Uint8Array(b0 || []);
-    // JSON 形态直接改 has_lyrics
+    // JSON 形态直接改 has_lyrics / hasLyrics
     const txt0 = dec(bytes0);
-    if (txt0.indexOf('has_lyrics') >= 0) {
-      $done({ body: txt0.replace(/"has_lyrics"\s*:\s*false/g, '"has_lyrics":true') });
+    if (txt0.indexOf('has_lyrics') >= 0 || txt0.indexOf('hasLyrics') >= 0) {
+      $done({ body: txt0.replace(/"(has_lyrics|hasLyrics)"\s*:\s*false/g, '"$1":true') });
     } else {
       const fixed = forceHasLyrics(bytes0, 0);
       $done(fixed ? { body: new Uint8Array(fixed) } : {});
