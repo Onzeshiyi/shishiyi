@@ -9,13 +9,13 @@ AND,((DOMAIN-SUFFIX,spotify.com),(PROTOCOL,QUIC)),REJECT
 
 [Rewrite]
 ^https:\/\/(spclient\.wg\.spotify\.com|.*-spclient\.spotify\.com(:443)?)\/(bootstrap\/v1\/bootstrap|user-customization-service\/v1\/customize|remote-config-resolver\/v\d+\/configuration|nebula\/v\d+\/configuration\/attributes) header-del if-none-match
-^https:\/\/(?:spclient\.wg|[\w-]+-spclient)\.spotify\.com(?::443)?\/(?:ads\/|ad-logic\/|[^?#]*\/ad-on-app-open|premium-marketing\/upsellOffer) reject
+^https:\/\/(?:spclient\.wg|[\w-]+-spclient)\.spotify\.com(?::443)?\/(?:ads\/|ad-logic\/|[^?#]*\/ad-on-app-open|premium-marketing\/upsellOffer|sponsoredplaylist\/) reject
 ^https:\/\/(spclient\.wg|.*-spclient)\.spotify\.com(:443)?\/pendragon reject-dict
 
 [Script]
 http-response ^https?:\/\/(.+-spclient|spclient\.wg)\.spotify\.com(:443)?\/color-lyrics\/v2\/track\/\w+ script-path=https://raw.githubusercontent.com/Onzeshiyi/shishiyi/main/Loon/Spotify_own.js,requires-body=true,binary-body-mode=true,timeout=30,tag=Spotify自写歌词
 
-http-response ^https?:\/\/(.+-spclient|spclient\.wg)\.spotify\.com(:443)?\/(extended-metadata\/v0\/extended-metadata|metadata\/4\/track\/) script-path=https://raw.githubusercontent.com/Onzeshiyi/shishiyi/main/Loon/Spotify_own.js,requires-body=true,binary-body-mode=true,timeout=10,tag=Spotify自写hasLyrics
+http-response ^https?:\/\/(.+-spclient|spclient\.wg)\.spotify\.com(:443)?\/(extended-metadata\/v0\/extended-metadata|metadata\/4\/track\/|playlist\/v2\/|connect-state\/v1\/|collection\/v2\/) script-path=https://raw.githubusercontent.com/Onzeshiyi/shishiyi/main/Loon/Spotify_own.js,requires-body=true,binary-body-mode=true,timeout=10,tag=Spotify自写hasLyrics
 
 http-response ^https?:\/\/(.+-spclient|spclient\.wg)\.spotify\.com(:443)?\/scrollsita\/v\d+\/scroll\/ script-path=https://raw.githubusercontent.com/Onzeshiyi/shishiyi/main/Loon/Spotify_own.js,requires-body=true,binary-body-mode=true,timeout=10,tag=Spotify自写scroll广告
 

@@ -278,8 +278,7 @@ function isTrackLike(fields) {
   const gid = fields.find(f => f.no === 1 && f.wt === 2);
   const name = fields.find(f => f.no === 2 && f.wt === 2);
   const dur = fields.find(f => f.no === 7 && f.wt === 0);
-  const albArt = fields.some(f => (f.no === 3 || f.no === 4) && f.wt === 2);
-  return gid && gid.data.length === 16 && name && name.data.length > 0 && dur && dur.v > 1000 && albArt;
+  return gid && gid.data.length === 16 && name && name.data.length > 0 && dur && dur.v > 1000;
 }
 function forceHasLyrics(bytes, depth) {
   if (depth > 8 || bytes.length > 2000000) return null;
@@ -356,7 +355,7 @@ try {
       } else out1.push(...f.raw);
     });
     $done(changed ? { body: new Uint8Array(out1) } : {});
-  } else if (/extended-metadata|\/metadata\/4\//.test($request.url)) {
+  } else if (/extended-metadata|\/metadata\/4\/|playlist\/v2\/|connect-state\/v1\/|collection\/v2\//.test($request.url)) {
     const b0 = $response.body;
     const bytes0 = b0 instanceof Uint8Array ? b0 : new Uint8Array(b0 || []);
     // JSON 形态直接改 has_lyrics
