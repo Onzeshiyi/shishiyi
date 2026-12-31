@@ -146,10 +146,12 @@ function buildResponse(lines, translated, providerName, coverColor, officialColo
   // 自带响应另有 8=1、14=1（抓包实证），一并写上与原生形态对齐
   lyrics.push(...fieldVarint(8, 1));
   lyrics.push(...fieldVarint(14, 1));
-  // preview 跳过全部制作信息行，从正文起取 5 行；过滤后不足 5 行再用其余行补齐防空卡
+  // preview 跳过全部制作信息行，写全部正文行：原生 previewLines 只有前 5 行
+  // （抓包413 三首原生实证），卡片滚完 5 行就静态不动（shi 無賴 1:20 截图）。
+  // 写全量带时间戳，卡片才能随播放进度滚动到当前句。
   const previewIdx = [];
-  lines.forEach((l, i) => { if (previewIdx.length < 5 && l.w && l.w.trim() && !isCreditLine(l.w, i)) previewIdx.push(i); });
-  if (previewIdx.length < 5) lines.forEach((l, i) => { if (previewIdx.length < 5 && l.w && l.w.trim() && previewIdx.indexOf(i) < 0) previewIdx.push(i); });
+  lines.forEach((l, i) => { if (l.w && l.w.trim() && !isCreditLine(l.w, i)) previewIdx.push(i); });
+  if (!previewIdx.length) lines.forEach((l, i) => { if (l.w && l.w.trim()) previewIdx.push(i); });
   previewIdx.forEach(i => {
     const l = lines[i];
     const tr = translated && translated[i];
@@ -264,6 +266,35 @@ function rewriteNativeColors(top) {
     if (!wrote) out.push(...fieldBytes(2, colors));
     return out;
   } catch (e) { return null; }
+}
+
+// 原生 previewLines 只有前 5 行（抓包413 实证），卡片静态不随进度滚。
+// 扩成全部正文行（跳制作信息），卡片按时间戳滚动到当前句。
+function expandPreviewLyrics(top) {
+  try {
+    const lyricsField = top.find(f => f.no === 1 && f.wt === 2);
+    if (!lyricsField) return null;
+    const lf = parseFields(lyricsField.data);
+    const lineFields = lf.filter(f => f.no === 2 && f.wt === 2);
+    if (lineFields.length <= 5) return null;
+    const preview = lineFields.filter((f, i) => {
+      const w = parseFields(f.data).find(x => x.no === 2 && x.wt === 2);
+      const words = w ? dec(w.data) : '';
+      return words.trim() && !isCreditLine(words, i);
+    });
+    if (preview.length <= 5) return null;
+    const newLyrics = [];
+    lf.forEach(f => { if (f.no !== 17) newLyrics.push(...f.raw); });
+    preview.forEach(f => newLyrics.push(...fieldBytes(17, Array.from(f.data))));
+    const out = [];
+    top.forEach(f => out.push(...(f === lyricsField ? fieldBytes(1, newLyrics) : f.raw)));
+    return out;
+  } catch (e) { return null; }
+}
+function nativeLyricsOut(top) {
+  let cur = top, rc = rewriteNativeColors(cur);
+  if (rc) cur = parseFields(new Uint8Array(rc));
+  return expandPreviewLyrics(cur) || rc;
 }
 
 function parseLrc(lrc) {
@@ -1284,11 +1315,11 @@ try {
       if (nativeUnsynced) {
         // 原生未同步歌词（syncType!=1/无时间戳）：查外部同步版替换，
         // 查不到才回退原生未同步，不丢歌词。丁香花原生 200 未同步实证。
-        handleNoLyrics(() => { const r = rewriteNativeColors(top); $done(r ? { body: new Uint8Array(r) } : {}); });
+        handleNoLyrics(() => { const r = nativeLyricsOut(top); $done(r ? { body: new Uint8Array(r) } : {}); });
       }
       else if (!words.some(w => w.trim()) || hasAlt || cjk.length > words.join('').length / 3) {
         // 原生歌（中文/已有双语）也改卡片背景为官方 backgroundBase，不原样放行亮色
-        const recolored = rewriteNativeColors(top);
+        const recolored = nativeLyricsOut(top);
         $done(recolored ? { body: new Uint8Array(recolored) } : {});
       }
       else {
@@ -1297,7 +1328,7 @@ try {
         const inject = (translated, ok) => {
           // 翻译失败时原文会被当中文注入并缓存，这首歌以后永远没中文；失败就原样放行、不缓存
           if (!ok || !translated.some((t, i) => t && t !== words[i])) {
-            const recolored = rewriteNativeColors(top);
+            const recolored = nativeLyricsOut(top);
             return $done(recolored ? { body: new Uint8Array(recolored) } : {});
           }
           // 翻译默认打开、无弹窗：中文逐行拼原文下（正文+preview 卡），
@@ -1311,25 +1342,30 @@ try {
           const trByWord = {};
           words.forEach((w, i) => { if (w && translated[i] && !(w in trByWord)) trByWord[w] = translated[i]; });
           const newLyrics = [];
+          const previewLinesOut = [];
           let li = 0;
           lf.forEach(f => {
             if (f.no === 9) return;
+            if (f.no === 17) return; // 原生 preview 只有前5行，下面用全量双语行重写让卡片滚动
             if (langCount[f.no] >= 2) return;
-            if ((f.no === 2 || f.no === 17) && f.wt === 2) {
+            if (f.no === 2 && f.wt === 2) {
               const parts = parseFields(f.data);
               const wField = parts.find(x => x.no === 2 && x.wt === 2);
               const orig = wField ? dec(wField.data) : '';
-              const tr = f.no === 2 ? translated[li++] : trByWord[orig];
+              const tr = translated[li++];
               if (tr && tr !== orig && orig.indexOf(tr) < 0) {
                 const nl = [];
                 parts.forEach(x => nl.push(...(x === wField ? fieldString(2, orig + '\n' + tr) : x.raw)));
                 if (!wField) nl.push(...fieldString(2, tr));
-                newLyrics.push(...fieldBytes(f.no, nl));
+                newLyrics.push(...fieldBytes(2, nl));
+                if (orig.trim() && !isCreditLine(orig, li - 1)) previewLinesOut.push(nl);
                 return;
               }
+              if (orig.trim() && !isCreditLine(orig, li - 1)) previewLinesOut.push(Array.from(f.data));
             }
             newLyrics.push(...f.raw);
           });
+          previewLinesOut.forEach(nl => newLyrics.push(...fieldBytes(17, nl)));
           // 翻译注入同时改 colors 背景为官方 backgroundBase
           const recolored = rewriteNativeColors(top);
           const baseTop = recolored ? parseFields(new Uint8Array(recolored)) : top;
