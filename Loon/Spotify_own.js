@@ -514,6 +514,33 @@ function flipJsonLyrics(txt) {
     .replace(/\\"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)\\"(\s*:\s*)false/g, '\\"$1\\"$2true')
     .replace(/\\"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)\\"(\s*:\s*)\\"false\\"/g, '\\"$1\\"$2\\"true\\"');
 }
+// Track 本体自带歌名/歌手/时长，缓存为元数据，注入时不必查 embed 页。
+// 证据 2026-12-31 21:20《自由飞翔》：预取并发打 embed 触发 429，
+// color-lyrics 注入再查 embed 仍 429、拿不到歌名，四源根本没启动、只出占位。
+function cacheTrackMeta(fields) {
+  try {
+    const gid = fields.find(f => f.no === 1 && f.wt === 2);
+    const nameF = fields.find(f => f.no === 2 && f.wt === 2);
+    if (!gid || gid.data.length !== 16 || !nameF) return;
+    const name = dec(nameF.data);
+    if (!name) return;
+    const artists = fields.filter(f => f.no === 4 && f.wt === 2).map(f => {
+      try { const n = parseFields(f.data).find(x => x.no === 2 && x.wt === 2); return n ? dec(n.data) : ''; } catch (e) { return ''; }
+    }).filter(Boolean);
+    const durF = fields.find(f => f.no === 7 && f.wt === 0);
+    if (!artists.length && !(durF && durF.v > 1000)) return;
+    // gid 16B 大端整数 → base62 track id
+    const alpha = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    let digits = [0];
+    gid.data.forEach(b => { let carry = b; for (let i = 0; i < digits.length; i++) { const v = digits[i] * 256 + carry; digits[i] = v % 62; carry = Math.floor(v / 62); } while (carry) { digits.push(carry % 62); carry = Math.floor(carry / 62); } });
+    let id = digits.reverse().map(d => alpha[d]).join('');
+    while (id.length < 22) id = '0' + id;
+    const key = 'spotify-own-meta-' + id;
+    const old = $persistentStore.read(key);
+    if (old) { try { const m = JSON.parse(old); if (m && m.name && m.artist) return; } catch (e) {} }
+    $persistentStore.write(JSON.stringify({ name, artist: artists.join(' '), dur: durF ? durF.v : 0, cover: '' }), key);
+  } catch (e) {}
+}
 function forceHasLyrics(bytes, depth) {
   if (depth > 8 || bytes.length > 2000000) return null;
   let fields;
@@ -522,6 +549,7 @@ function forceHasLyrics(bytes, depth) {
   const meta = flipMetadataEntry(fields);
   if (meta) return meta;
   if (isTrackLike(fields)) {
+    cacheTrackMeta(fields);
     const out = [];
     let done18 = false;
     fields.forEach(f => {
@@ -851,7 +879,7 @@ function fetchTrackMeta(id, cb) {
     const mc = typeof $persistentStore !== 'undefined' && $persistentStore.read(metaKey);
     if (mc) { const m = JSON.parse(mc); if (m && m.name) return cb(m.name, m.artist || '', m.dur || 0, m.cover || ''); }
   } catch (e) {}
-  $httpClient.get({
+  const attempt = left => $httpClient.get({
     url: 'https://open.spotify.com/embed/track/' + id,
     headers: { 'User-Agent': 'Mozilla/5.0' }
   }, (err, resp, data) => {
@@ -870,8 +898,10 @@ function fetchTrackMeta(id, cb) {
       if (cm) cover = 'https://i.scdn.co/image/' + cm[1];
     } catch (e) {}
     if (name) { try { $persistentStore.write(JSON.stringify({ name, artist, dur, cover }), metaKey); } catch (e) {} }
+    else if (left > 0) return setTimeout(() => attempt(left - 1), 1200); // 429 限流隔 1.2s 重试一次
     cb(name, artist, dur, cover);
   });
+  attempt(1);
 }
 function prefetchTrack(id, cb) {
   if (extCacheFresh(id)) return cb();
@@ -887,7 +917,9 @@ function prefetchTrack(id, cb) {
   const cached = readExtCache(id);
   if (cached && cached.l && cached.l.length >= 8 && cached.l.filter(x => x[0] > 0).length >= 5) return cb();
   fetchTrackMeta(id, (name, artist, dur, cover) => {
-    if (!name) { try { $persistentStore.write(JSON.stringify({ none: Date.now() }), extCacheKey(id)); } catch (e) {} return cb(); }
+    // embed 失败多为 429 限流（21:20 自由飞翔实证），是暂时故障：
+    // 不写 1 小时 none 负缓存，否则预取一小时不再重试、注入只能出占位。
+    if (!name) return cb();
     let color = null, lyricResult = null, fired = false;
     const finish = () => {
       // 补色暂停：歌词就绪即写缓存放行，不等封面色（抓包407 注入慢主因之一）
@@ -925,7 +957,8 @@ function prefetchTracks(ids, cb) {
   let left = batch.length, fired = false;
   const go = () => { if (!fired) { fired = true; cb(); } };
   setTimeout(go, 3000);
-  batch.forEach(id => prefetchTrack(id, () => { if (--left === 0) go(); }));
+  // 错峰启动：6 首同时打 embed 会触发 429（21:19-21:20 embed/lrclib 批量 429 实证）
+  batch.forEach((id, i) => setTimeout(() => prefetchTrack(id, () => { if (--left === 0) go(); }), i * 350));
 }
 function trackIdsFromText(txt) {
   const ids = [];
