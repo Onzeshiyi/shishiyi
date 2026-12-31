@@ -834,7 +834,9 @@ function fetchCoverColor(coverUrl, cb) {
   // 4851 尺寸码为 64px 小图（实测 1.9KB），b273 反而回 640 大图
   const url = coverUrl.replace(/ab67616d0000[0-9a-f]{4}/i, 'ab67616d00004851');
   $httpClient.get({ url, timeout: 2500, 'binary-mode': true }, (err, resp, data) => {
-    cb(err ? null : jpegAvgColor(data));
+    let color = null;
+    try { color = err ? null : jpegAvgColor(data); } catch (e) {}
+    cb(color);
   });
 }
 function fetchTrackMeta(id, cb) {
@@ -1045,6 +1047,26 @@ function rewriteRemoteConfig(bytes) {
 }
 
 // ---------- 主流程 ----------
+// 注入失败绝不放行原始 404：客户端会把这首记成无歌词负缓存，之后重播、
+// 重新搜索都不再请求 color-lyrics，修复了也无从生效（你的样子 18:55 补色
+// bug 崩注入放行 404 后歌词卡消失实证）。失败时注入 200 占位歌词 +
+// no-store，下次点播重新请求，查到真歌词即替换。
+function respondPlaceholder(name) {
+  const title = name || '歌词';
+  const lines = [
+    { t: 0, w: title },
+    { t: 5000, w: '歌词暂时未找到' },
+    { t: 10000, w: '下次播放自动重试' }
+  ];
+  const body = buildResponse(lines, null, 'MusixMatch', null, readVisualColor(trackId));
+  const headers = Object.assign({}, (typeof $response !== 'undefined' && $response && $response.headers) || {}, {
+    'Content-Type': 'application/vnd.google.protobuf',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+    'Content-Length': String(body.length)
+  });
+  delete headers['content-length']; delete headers['Content-Encoding']; delete headers['content-encoding'];
+  $done({ status: 200, headers, body, response: { status: 200, headers, body } });
+}
 function handleNoLyrics() {
   const extKey = 'spotify-own-ext-' + trackId;
   try {
@@ -1085,13 +1107,13 @@ function handleNoLyrics() {
   // 证据：api.spotify.com/v1/tracks 用 spclient 请求头恒 404，四家歌词源根本没启动。
   // 改用公开 embed 页拿歌名/歌手/时长（免鉴权，实测含 title/artists/duration）。
   fetchTrackMeta(trackId, (name, artist, dur, cover) => {
-    if (!name) return $done({});
+    if (!name) return respondPlaceholder('');
     let color = null, colorDone = false, lyricResult = null, fired = false;
     const finish = () => {
       if (fired || !colorDone || !lyricResult) return;
       fired = true;
       const [lines, translated, provider] = lyricResult;
-      if (!lines) return $done({});
+      if (!lines) return respondPlaceholder(name);
       // Loon http-response 改状态/头/体是顶层 {status,headers,body}；
       // {response:{...}} 是 http-request 的假响应格式，用在这里 404 不会变成 200（2026-12-31 实证）。
       try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider, c: color, ct: color ? undefined : Date.now() }), extKey); } catch (e) {}
@@ -1270,5 +1292,7 @@ try {
   }
 } catch (e) {
   console.log('SpotifyOwn error: ' + e.message);
-  $done({});
+  // color-lyrics 原始非 200 时异常也不能放行 404 写负缓存
+  if (trackId && status !== 200) { try { respondPlaceholder(''); } catch (e2) { $done({}); } }
+  else $done({});
 }
