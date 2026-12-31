@@ -52,11 +52,15 @@ function translate(texts, cb) {
   const finish = () => {
     if (doneFlag) return; doneFlag = true;
     const flat = [];
-    chunks.forEach((c, ci) => c.forEach((orig, i) => {
-      const item = results[ci] && results[ci][i];
-      flat.push((item && item.translations && item.translations[0] && item.translations[0].text) || orig);
-    }));
-    cb(flat);
+    let ok = true;
+    chunks.forEach((c, ci) => {
+      if (!results[ci]) ok = false;
+      c.forEach((orig, i) => {
+        const item = results[ci] && results[ci][i];
+        flat.push((item && item.translations && item.translations[0] && item.translations[0].text) || orig);
+      });
+    });
+    cb(flat, ok);
   };
   const launch = () => {
     while (running < 4 && next < chunks.length) {
@@ -74,7 +78,7 @@ function translate(texts, cb) {
       attempt(true);
     }
   };
-  if (!chunks.length) return cb([]);
+  if (!chunks.length) return cb([], true);
   launch();
 }
 
@@ -90,7 +94,7 @@ function buildResponse(lines, translated, providerName) {
   });
   lyrics.push(...fieldString(3, 'external'));
   lyrics.push(...fieldString(5, providerName || '外部歌词'));
-  if (translated && translated.some(t => t)) {
+  if (translated && translated.some((t, i) => t && t !== lines[i].w)) {
     let alt = [...fieldString(1, 'zh')];
     translated.forEach(t => alt.push(...fieldString(2, t || '')));
     lyrics.push(...fieldBytes(9, alt));
@@ -210,7 +214,9 @@ try {
       else {
         const cacheKey = 'spotify-own-' + trackId;
         const cached = typeof $persistentStore !== 'undefined' && $persistentStore.read(cacheKey);
-        const inject = translated => {
+        const inject = (translated, ok) => {
+          // 翻译失败时原文会被当中文注入并缓存，这首歌以后永远没中文；失败就原样放行、不缓存
+          if (!ok || !translated.some((t, i) => t && t !== words[i])) return $done({});
           let alt = [...fieldString(1, 'zh')];
           translated.forEach(t => alt.push(...fieldString(2, t || '')));
           const newLyrics = [];
@@ -220,10 +226,12 @@ try {
           top.forEach(f => out.push(...(f === lyricsField ? fieldBytes(1, newLyrics) : f.raw)));
           $done({ body: new Uint8Array(out) });
         };
-        if (cached) { try { inject(JSON.parse(cached)); } catch (e) { translate(words, inject); } }
-        else translate(words, tr => {
-          try { $persistentStore.write(JSON.stringify(tr), cacheKey); } catch (e) {}
-          inject(tr);
+        let cachedTr = null;
+        if (cached) { try { const c = JSON.parse(cached); if (c.some((t, i) => t && t !== words[i])) cachedTr = c; } catch (e) {} }
+        if (cachedTr) inject(cachedTr, true);
+        else translate(words, (tr, ok) => {
+          if (ok) { try { $persistentStore.write(JSON.stringify(tr), cacheKey); } catch (e) {} }
+          inject(tr, ok);
         });
       }
     }
