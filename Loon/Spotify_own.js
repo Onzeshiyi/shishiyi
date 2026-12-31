@@ -96,8 +96,12 @@ function buildResponse(lines, translated, providerName) {
     if (w) line.push(...fieldString(2, w));
     lyrics.push(...fieldBytes(2, line));
   });
-  lyrics.push(...fieldString(3, 'external'));
-  lyrics.push(...fieldString(5, providerName || '外部歌词'));
+  // 证据 2026-12-31：《說書人》previewLines 已发出(字段17x5)但无卡片；与原生响应差异：
+  // provider=external/无字段4、preview 前几行是署名行。客户端疑按已知 provider 决定渲染预览卡，
+  // 故对齐原生形态 MusixMatch+字段4，署名保留在 lines、preview 从正文起。
+  lyrics.push(...fieldString(3, 'MusixMatch'));
+  lyrics.push(...fieldString(4, '0'));
+  lyrics.push(...fieldString(5, 'Musixmatch'));
   if (translated && translated.some((t, i) => t && t !== lines[i].w)) {
     let alt = [...fieldString(1, 'zh-Hans')];
     translated.forEach(t => alt.push(...fieldString(2, t || '')));
@@ -109,7 +113,7 @@ function buildResponse(lines, translated, providerName) {
   // 自带响应另有 8=1、14=1（抓包实证），一并写上与原生形态对齐
   lyrics.push(...fieldVarint(8, 1));
   lyrics.push(...fieldVarint(14, 1));
-  lines.filter(l => l.w && l.w.trim()).slice(0, 5).forEach(l => {
+  lines.filter(l => l.w && l.w.trim() && !/^(词|曲|编曲|制作|作词|作曲|演唱|歌手)[:：]/.test(l.w.trim()) && l.w.indexOf(' - ') < 0).slice(0, 5).forEach(l => {
     const i = lines.indexOf(l);
     const tr = translated && translated[i];
     const w = (tr && tr !== l.w) ? (l.w + '\n' + tr) : l.w;
@@ -430,6 +434,23 @@ function rewriteExtMetaResponse(bytes) {
 
 // ---------- 主流程 ----------
 function handleNoLyrics() {
+  const extKey = 'spotify-own-ext-' + trackId;
+  try {
+    const c = typeof $persistentStore !== 'undefined' && $persistentStore.read(extKey);
+    if (c) {
+      const j = JSON.parse(c);
+      if (j.lines && j.lines.length >= 8) {
+        const body0 = buildResponse(j.lines, j.translated || null, j.provider);
+        const headers0 = Object.assign({}, $response.headers || {}, {
+          'Content-Type': 'application/vnd.google.protobuf',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'Content-Length': String(body0.length)
+        });
+        delete headers0['content-length']; delete headers0['Content-Encoding']; delete headers0['content-encoding'];
+        return $done({ status: 200, headers: headers0, body: body0, response: { status: 200, headers: headers0, body: body0 } });
+      }
+    }
+  } catch (e) {}
   // 证据：api.spotify.com/v1/tracks 用 spclient 请求头恒 404，四家歌词源根本没启动。
   // 改用公开 embed 页拿歌名/歌手/时长（免鉴权，实测含 title/artists/duration）。
   $httpClient.get({
@@ -453,6 +474,7 @@ function handleNoLyrics() {
       if (!lines) return $done({});
       // Loon http-response 改状态/头/体是顶层 {status,headers,body}；
       // {response:{...}} 是 http-request 的假响应格式，用在这里 404 不会变成 200（2026-12-31 实证）。
+      try { $persistentStore.write(JSON.stringify({ lines, translated: translated || null, provider }), extKey); } catch (e) {}
       const body = buildResponse(lines, translated, provider);
       const headers = Object.assign({}, $response.headers || {}, {
         'Content-Type': 'application/vnd.google.protobuf',
