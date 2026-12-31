@@ -571,8 +571,12 @@ function rewriteExtMetaRequest(bytes) {
       entOut.push(...fieldBytes(2, fieldVarint(1, 10)));
       changed = true;
     }
-    // kind179 VisualIdentityTrait：官方配色（播放页背景同源），追加查询拿 backgroundBase
-    if (uri.indexOf('spotify:track:') === 0 && kinds.indexOf(179) < 0) {
+    // kind179 VisualIdentityTrait：官方配色（播放页背景同源），追加查询拿 backgroundBase。
+    // 只在该曲官方色未缓存时才追加：每实体都查会让 ext-meta 变重变慢，
+    // 2026-12-31 19:06 实证两条 ext-meta 9.9 秒超时、元数据整批丢失，
+    // has_lyrics 没翻成、无歌词负缓存更难刷新。已缓存的不再重复请求。
+    const tid179 = (uri.match(/^spotify:track:(\w+)$/) || [])[1];
+    if (tid179 && kinds.indexOf(179) < 0 && !readVisualColor(tid179)) {
       entOut.push(...fieldBytes(2, fieldVarint(1, 179)));
       changed = true;
     }
