@@ -439,7 +439,7 @@ function rewriteExtMetaResponse(bytes) {
 }
 
 // ---------- 主流程 ----------
-function handleNoLyrics() {
+function handleNoLyrics(poll) {
   const extKey = 'spotify-own-ext-' + trackId;
   try {
     const c = typeof $persistentStore !== 'undefined' && $persistentStore.read(extKey);
@@ -457,6 +457,10 @@ function handleNoLyrics() {
       }
     }
   } catch (e) {}
+  // 证据 2026-12-31 12:57：scroll 与 color-lyrics 同秒发出、scroll 0.2s 返回定型，
+  // 注入 4.5-5.7s 才完成，卡片区已按无歌词构建、只剩单行。scroll 脚本先预取写缓存
+  // 并阻塞 scroll 返回，这里轮询缓存等它，歌词与卡片区同时就绪。
+  if ((poll || 0) < 40) return setTimeout(() => handleNoLyrics((poll || 0) + 1), 150);
   // 证据：api.spotify.com/v1/tracks 用 spclient 请求头恒 404，四家歌词源根本没启动。
   // 改用公开 embed 页拿歌名/歌手/时长（免鉴权，实测含 title/artists/duration）。
   $httpClient.get({
@@ -520,7 +524,31 @@ try {
         out1.push(...fieldBytes(1, kept));
       } else out1.push(...f.raw);
     });
-    $done(changed ? { body: new Uint8Array(out1) } : {});
+    const finishScroll = () => $done(changed ? { body: new Uint8Array(out1) } : {});
+    const sm = $request.url.match(/spotify:track:(\w+)/);
+    const sKey = sm && ('spotify-own-ext-' + sm[1]);
+    let cachedScroll = null;
+    try { cachedScroll = sKey && $persistentStore.read(sKey); } catch (e) {}
+    if (!sm || cachedScroll) finishScroll();
+    else {
+      // 预取外部歌词写缓存后再放行 scroll，逼卡片区在歌词就绪后构建；6s 超时兜底
+      let scrollDone = false;
+      const go = () => { if (!scrollDone) { scrollDone = true; finishScroll(); } };
+      setTimeout(go, 6000);
+      $httpClient.get({ url: 'https://open.spotify.com/embed/track/' + sm[1], headers: { 'User-Agent': 'Mozilla/5.0' } }, (err, resp, data) => {
+        let name = '', artist = '', dur = 0;
+        try {
+          const tm = (data || '').match(/"title":"((?:[^"\\]|\\.)*)","artists":\[([^\]]*)\]/);
+          if (tm) { name = JSON.parse('"' + tm[1] + '"'); artist = (tm[2].match(/"name":"((?:[^"\\]|\\.)*)"/g) || []).map(x => JSON.parse('"' + x.match(/"name":"((?:[^"\\]|\\.)*)"/)[1] + '"')).join(' '); }
+          const dm = (data || '').match(/"duration":(\d+)/); if (dm) dur = +dm[1];
+        } catch (e) {}
+        if (!name) return go();
+        fetchExternal(name, artist, dur, (lines, translated, provider) => {
+          if (lines) { try { $persistentStore.write(JSON.stringify({ l: lines.map(x => [x.t, x.w]), tr: translated || null, p: provider }), sKey); } catch (e) {} }
+          go();
+        });
+      });
+    }
   } else if (/extended-metadata|\/metadata\/4\/|playlist\/v2\/|connect-state\/v1\/|collection\/v2\/|searchview\/v\d+\/|casita\/v\d+\//.test($request.url)) {
     const b0 = $response.body;
     const bytes0 = b0 instanceof Uint8Array ? b0 : new Uint8Array(b0 || []);
