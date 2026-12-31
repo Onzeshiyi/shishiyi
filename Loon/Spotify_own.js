@@ -145,20 +145,39 @@ function buildResponse(lines, translated, providerName, coverColor) {
     lyrics.push(...fieldBytes(17, [...fieldVarint(1, l.t), ...fieldString(2, w)]));
   });
   // 背景色按专辑封面主色（shi 2026-12-31：卡片蓝灰与播放页酒红不搭）。
-  // coverColor=[r,g,b] 封面平均色，压暗+提饱和贴近播放页背景；文字/高亮按亮度选黑白保对比。
+  // coverColor=[r,g,b] 封面饱和主色。旧版提饱和 1.35 倍把红色推满 255、
+  // 绿蓝压到 0，卡片成纯亮红，与播放页暗酒红差太远（西海情歌截图实证）。
+  // 改 HSL 限幅：饱和度上限 0.45 降饱和、明度压到 0.28–0.38 暗调，
+  // 贴近播放页主题背景又保留色相；缓存里存的是原始主色，改变换即对旧歌生效。
   // 无封面色时用中性深灰，不再用旧蓝灰（0xff60769c，与酒红等主题明显不搭）
   let bg = (0xff3a3a3a) | 0, fg = -1, hi = -1;
   if (coverColor && coverColor.length === 3) {
-    let [r, g, b] = coverColor;
-    const avg = (r + g + b) / 3;
-    const sat = 1.35;
-    r = avg + (r - avg) * sat; g = avg + (g - avg) * sat; b = avg + (b - avg) * sat;
-    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    const target = 92; // 播放页背景为压暗主色，卡片取接近主题的暗调
-    const k = lum > 0 ? Math.min(1.15, target / lum) : 1;
-    r = Math.max(0, Math.min(255, Math.round(r * k)));
-    g = Math.max(0, Math.min(255, Math.round(g * k)));
-    b = Math.max(0, Math.min(255, Math.round(b * k)));
+    let [r, g, b] = coverColor.map(v => Math.max(0, Math.min(255, v)) / 255);
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    let h = 0;
+    if (d > 0) {
+      if (mx === r) h = ((g - b) / d) % 6;
+      else if (mx === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h *= 60; if (h < 0) h += 360;
+    }
+    let l = (mx + mn) / 2;
+    let s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+    s = Math.min(s, 0.45);
+    l = Math.max(0.28, Math.min(0.38, l));
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs((h / 60) % 2 - 1));
+    const m = l - c / 2;
+    let rgb;
+    if (h < 60) rgb = [c, x, 0];
+    else if (h < 120) rgb = [x, c, 0];
+    else if (h < 180) rgb = [0, c, x];
+    else if (h < 240) rgb = [0, x, c];
+    else if (h < 300) rgb = [x, 0, c];
+    else rgb = [c, 0, x];
+    r = Math.round((rgb[0] + m) * 255);
+    g = Math.round((rgb[1] + m) * 255);
+    b = Math.round((rgb[2] + m) * 255);
     bg = (0xff000000 | (r << 16) | (g << 8) | b) | 0;
     const bgLum = 0.299 * r + 0.587 * g + 0.114 * b;
     fg = bgLum < 110 ? -1 : -16777216; hi = -1;
