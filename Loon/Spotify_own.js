@@ -192,6 +192,69 @@ function buildResponse(lines, translated, providerName, coverColor, officialColo
   return new Uint8Array([...fieldBytes(1, lyrics), ...fieldBytes(2, colors)]);
 }
 
+
+// 原生歌词 colors 改写：服务端下发的卡片背景常是亮粉/亮橙，与播放页暗背景
+// 完全不搭（shi 2026-12-31 18:53 截图：外面的世界亮粉、黄昏亮橙）。
+// 严格用官方 VisualIdentityTrait backgroundBase（与播放页背景同源）替换
+// colors.background，文字色按背景亮度重算保对比；官方色未缓存时把原生
+// 背景 HSL 限幅压暗降饱和兜底，绝不原样放行亮色。
+function mutedRgb(r, g, b) {
+  let [rr, gg, bb] = [r, g, b].map(v => Math.max(0, Math.min(255, v)) / 255);
+  const mx = Math.max(rr, gg, bb), mn = Math.min(rr, gg, bb), d = mx - mn;
+  let h = 0;
+  if (d > 0) {
+    if (mx === rr) h = ((gg - bb) / d) % 6;
+    else if (mx === gg) h = (bb - rr) / d + 2;
+    else h = (rr - gg) / d + 4;
+    h *= 60; if (h < 0) h += 360;
+  }
+  let l = (mx + mn) / 2;
+  let sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  sat = Math.min(sat, 0.45);
+  l = Math.max(0.28, Math.min(0.38, l));
+  const c = (1 - Math.abs(2 * l - 1)) * sat;
+  const x = c * (1 - Math.abs((h / 60) % 2 - 1));
+  const m = l - c / 2;
+  let rgb;
+  if (h < 60) rgb = [c, x, 0];
+  else if (h < 120) rgb = [x, c, 0];
+  else if (h < 180) rgb = [0, c, x];
+  else if (h < 240) rgb = [0, x, c];
+  else if (h < 300) rgb = [x, 0, c];
+  else rgb = [c, 0, x];
+  return rgb.map(v => Math.round((v + m) * 255));
+}
+function rewriteNativeColors(top) {
+  try {
+    const official = readVisualColor(trackId);
+    const colorsField = top.find(f => f.no === 2 && f.wt === 2);
+    let rgb = null;
+    if (official && official.length === 3) {
+      rgb = official.map(v => Math.max(0, Math.min(255, Math.round(v))));
+    } else if (colorsField) {
+      const bgF = parseFields(colorsField.data).find(x => x.no === 1 && x.wt === 0);
+      if (!bgF) return null;
+      const v = bgF.v >>> 0;
+      rgb = mutedRgb((v >> 16) & 255, (v >> 8) & 255, v & 255);
+    } else return null;
+    const [r, g, b] = rgb;
+    const bg = (0xff000000 | (r << 16) | (g << 8) | b) | 0;
+    const fg = (0.299 * r + 0.587 * g + 0.114 * b) < 140 ? -1 : -16777216;
+    const colors = [...fieldVarint(1, bg), ...fieldVarint(2, fg), ...fieldVarint(3, -1)];
+    if (colorsField) {
+      try { parseFields(colorsField.data).forEach(x => { if (x.no > 3) colors.push(...x.raw); }); } catch (e) {}
+    }
+    const out = [];
+    let wrote = false;
+    top.forEach(f => {
+      if (f === colorsField) { out.push(...fieldBytes(2, colors)); wrote = true; }
+      else out.push(...f.raw);
+    });
+    if (!wrote) out.push(...fieldBytes(2, colors));
+    return out;
+  } catch (e) { return null; }
+}
+
 function parseLrc(lrc) {
   const out = [];
   // LRC [offset:毫秒]：正值表示歌词整体提前，校准时减去
@@ -1144,13 +1207,20 @@ try {
       });
       const hasAlt = lf.some(f => f.no === 9);
       const cjk = words.join('').match(/[\u4e00-\u9fff]/g) || [];
-      if (!words.some(w => w.trim()) || hasAlt || cjk.length > words.join('').length / 3) { $done({}); }
+      if (!words.some(w => w.trim()) || hasAlt || cjk.length > words.join('').length / 3) {
+        // 原生歌（中文/已有双语）也改卡片背景为官方 backgroundBase，不原样放行亮色
+        const recolored = rewriteNativeColors(top);
+        $done(recolored ? { body: new Uint8Array(recolored) } : {});
+      }
       else {
         const cacheKey = 'spotify-own-' + trackId;
         const cached = typeof $persistentStore !== 'undefined' && $persistentStore.read(cacheKey);
         const inject = (translated, ok) => {
           // 翻译失败时原文会被当中文注入并缓存，这首歌以后永远没中文；失败就原样放行、不缓存
-          if (!ok || !translated.some((t, i) => t && t !== words[i])) return $done({});
+          if (!ok || !translated.some((t, i) => t && t !== words[i])) {
+            const recolored = rewriteNativeColors(top);
+            return $done(recolored ? { body: new Uint8Array(recolored) } : {});
+          }
           let alt = [...fieldString(1, 'zh-Hans')];
           translated.forEach(t => alt.push(...fieldString(2, t || '')));
           const newLyrics = [];
@@ -1173,8 +1243,11 @@ try {
             newLyrics.push(...f.raw);
           });
           newLyrics.push(...fieldBytes(9, alt));
+          // 翻译注入同时改 colors 背景为官方 backgroundBase
+          const recolored = rewriteNativeColors(top);
+          const baseTop = recolored ? parseFields(new Uint8Array(recolored)) : top;
           const out = [];
-          top.forEach(f => out.push(...(f === lyricsField ? fieldBytes(1, newLyrics) : f.raw)));
+          baseTop.forEach(f => out.push(...(f.no === 1 && f.wt === 2 ? fieldBytes(1, newLyrics) : f.raw)));
           $done({ body: new Uint8Array(out) });
         };
         let cachedTr = null;
