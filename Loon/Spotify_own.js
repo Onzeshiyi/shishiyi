@@ -429,6 +429,16 @@ function fetchNetease(name, artist, durationMs, cb, relaxed) {
   });
 }
 function fetchQQ(name, artist, durationMs, cb, relaxed) {
+  // QQ 熔断：c.y.qq.com 恒超时（查缺补漏实证失败 64 次、每次等满 2 秒，
+  // 严格+放宽两轮共拖 4 秒）。超时/网络错误后 6 小时内直接跳过 QQ，
+  // 不再让每首三家未命中的歌都陪等；6 小时后自动重试，恢复了照常用。
+  // 搜到但无匹配不算故障，不熔断。
+  const downKey = 'spotify-own-qq-down';
+  try {
+    const down = +(typeof $persistentStore !== 'undefined' && $persistentStore.read(downKey) || 0);
+    if (down && Date.now() - down < 21600000) return cb(null);
+  } catch (e) {}
+  const markDown = () => { try { $persistentStore.write(String(Date.now()), downKey); } catch (e) {} };
   const next = () => cb(null);
   const q = encodeURIComponent(name + ' ' + artist);
   const headers = { 'User-Agent': 'Mozilla/5.0', Referer: 'https://y.qq.com/portal/player.html' };
@@ -436,6 +446,7 @@ function fetchQQ(name, artist, durationMs, cb, relaxed) {
     url: 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&platform=yqq&new_json=1&p=1&n=5&w=' + q,
     timeout: 2000, headers
   }, (err, resp, data) => {
+    if (err) { markDown(); return next(); }
     let song = null;
     try {
       const list = JSON.parse(data).data.song.list || [];
@@ -448,6 +459,7 @@ function fetchQQ(name, artist, durationMs, cb, relaxed) {
       url: 'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=' + song.mid + '&format=json&nobase64=1',
       timeout: 2000, headers
     }, (e2, r2, d2) => {
+      if (e2) { markDown(); return next(); }
       try {
         const j = JSON.parse(d2);
         if (!finishExternal(maybeLrc(j.lyric), maybeLrc(j.trans), 'QQ音乐', cb)) next();
@@ -779,10 +791,9 @@ function extCacheFresh(id) {
     if (!c) return false;
     const j = JSON.parse(c);
     if (j.l && j.l.length >= 8 && j.l.filter(x => x[0] > 0).length >= 5) {
-      // 已缓存旧歌无颜色字段时不算新鲜，触发预取强制补封面色
-      //（旧缓存卡片恒蓝灰，shi 2026-12-31 截图实证）；补色失败 6 小时内不重复阻塞
-      if (j.c && j.c.length === 3) return true;
-      return !!(j.ct && Date.now() - j.ct < 21600000);
+      // 补色暂停（shi 19:18）：无颜色缓存也算新鲜，不再为补色反复预取。
+      // 旧逻辑无颜色不新鲜，预取每轮都跑一遍（查缺补漏实证封面抓取 65 次全失败）。
+      return true;
     }
     return !!(j.none && Date.now() - j.none < 3600000);
   } catch (e) { return false; }
@@ -903,8 +914,12 @@ function jpegAvgColor(bytes) {
     return [clamp(Y + 1.402 * Cr), clamp(Y - 0.34414 * Cb - 0.71414 * Cr), clamp(Y + 1.772 * Cb)];
   } catch (e) { return null; }
 }
+// 补色暂停期间彻底停封面抓取：shi 19:18 已暂停补色，但预取/注入仍在后台
+// 抓 i.scdn.co 小图，查缺补漏实证 65 次全失败，纯浪费请求还占连接。
+// 背景色恢复时把开关改回 true 即可，提取逻辑保留不动。
+const COVER_COLOR_ENABLED = false;
 function fetchCoverColor(coverUrl, cb) {
-  if (!coverUrl) return cb(null);
+  if (!COVER_COLOR_ENABLED || !coverUrl) return cb(null);
   // 4851 尺寸码为 64px 小图（实测 1.9KB），b273 反而回 640 大图
   const url = coverUrl.replace(/ab67616d0000[0-9a-f]{4}/i, 'ab67616d00004851');
   $httpClient.get({ url, timeout: 2500, 'binary-mode': true }, (err, resp, data) => {
