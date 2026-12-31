@@ -1,5 +1,5 @@
 // Spotify 自写插件脚本：歌词翻译（双语 alternatives）+ 无歌词外部注入
-// 翻译：微软 Edge 免费接口（免 Key，已验证）；外部歌词：网易云（含翻译）→ QQ音乐 → 酷狗 → LRCLIB
+// 翻译：微软 Edge 免费接口（免 Key，已验证）；外部歌词：网易云（含翻译）/酷狗/LRCLIB 竞速 → QQ音乐最后兜底；全失败放宽时长差至 5 秒重查一轮
 // 协议结构（公开格式）：ColorLyricsResponse{1:lyrics,2:colors}
 //   LyricsResponse{1:syncType,2:lines[],3:provider,5:providerDisplayName,9:alternatives[],10:language,17:previewLines[]}
 //   previewLines 字段号 17：2026-12-31 抓包 381 自带歌词响应实证，前 5 行同 LyricsLine 结构，
@@ -155,23 +155,25 @@ function parseLrc(lrc) {
   return out.sort((a, b) => a.t - b.t);
 }
 
-// ---------- 外部歌词（网易云 → QQ → 酷狗 → LRCLIB） ----------
+// ---------- 外部歌词（网易云/酷狗/LRCLIB 竞速 → QQ 最后兜底） ----------
 const norm = s => (s || '').toLowerCase().replace(/[\s\-_·・.,，。'"“”‘’()（）\[\]【】]/g, '');
-function matchScore(title, artist, durMs, cTitle, cArtist, cDurMs) {
+function matchScore(title, artist, durMs, cTitle, cArtist, cDurMs, relaxed) {
   let score = 0;
   const t = norm(title), ct = norm(cTitle), a = norm(artist), ca = norm(cArtist);
   if (ct === t) score += 50; else if (ct && (ct.indexOf(t) >= 0 || t.indexOf(ct) >= 0)) score += 30;
   if (ca && a && (ca.indexOf(a) >= 0 || a.indexOf(ca) >= 0)) score += 30;
-  if (durMs && cDurMs) { const d = Math.abs(durMs - cDurMs); score += d < 3000 ? 20 : d < 8000 ? 10 : d > 30000 ? -30 : 0; }
+  if (durMs && cDurMs) { const d = Math.abs(durMs - cDurMs); score += d < 3000 ? 20 : (relaxed && d <= 5000) ? 20 : d < 8000 ? 10 : d > 30000 ? -30 : 0; }
   return score;
 }
-function pickBest(list, title, artist, durMs, get) {
+function pickBest(list, title, artist, durMs, get, relaxed) {
   // 证据 2026-12-31：《你的样子》孙露(245s) 网易云只搜到翻唱版(248s)，
   // 旧阈值歌名对上就采用，翻唱版前奏不同导致歌词快 6-7 秒。
   // 严格匹配：歌名精确+歌手对上，或歌名精确+时长差<3秒，才采用；否则落下一家
   //（LRCLIB 有原唱精确版 245.0s，时间戳 50.86s 与截图 0:49 对齐）。
+  // relaxed=true 只在严格一轮全失败（注入失败）后启用：时长差放宽到 <=5 秒，
+  // 歌名精确但歌手写法对不上（繁简/别名）时也能采用；>5 秒仍不采用防错版。
   let best = null, bestScore = 69;
-  list.forEach(item => { const g = get(item); const sc = matchScore(title, artist, durMs, g.title, g.artist, g.durMs); if (sc > bestScore) { bestScore = sc; best = item; } });
+  list.forEach(item => { const g = get(item); const sc = matchScore(title, artist, durMs, g.title, g.artist, g.durMs, relaxed); if (sc > bestScore) { bestScore = sc; best = item; } });
   return best;
 }
 function b64decodeUtf8(b64) {
@@ -206,17 +208,40 @@ function finishExternal(lines, transLines, provider, cb) {
 }
 
 function fetchExternal(name, artist, durationMs, cb) {
-  // 并行竞速四家，首个严格命中胜出，压低注入耗时赶在卡片区定型前
-  let done=false, pending=4;
+  // 网易云/酷狗/LRCLIB 并行竞速，首个严格命中胜出；QQ 降为最后兜底，
+  // 只在三家全失败后才查，不再拖慢正常注入。
   // 证据 2026-12-31 抓包396：QQ 搜索恒 5.1s 超时，其余三家无严格命中时
-  // 注入被拖到 5.8-6.0s，卡片等一会/切歌返回才出。竞速加 2.8s 截止：
-  // 到点未命中先放行（transient，不写负缓存），迟到命中仍回调写缓存。
-  const wrap=(lines,tr,prov)=>{ if(done){ if(lines) cb(lines,tr,prov,true); return; } if(lines){done=true;cb(lines,tr,prov);} else if(--pending===0){done=true;cb(null);} };
-  setTimeout(()=>{ if(!done){done=true;cb(null,null,null,true);} },2800);
-  fetchNetease(name,artist,durationMs,wrap); fetchQQ(name,artist,durationMs,wrap);
-  fetchKugou(name,artist,durationMs,wrap); fetchLrclib(name,artist,durationMs,wrap);
+  // 注入被拖到 5.8-6.0s，卡片等一会/切歌返回才出。保留 2.8s 截止：
+  // 到点未命中先放行（transient，不写负缓存），后台继续查 QQ/放宽轮，
+  // 迟到命中仍回调写缓存，下次首播即出。
+  // 严格一轮（含 QQ 兜底）全失败 = 注入失败，再放宽时长差至 5 秒重查一轮
+  //（三家竞速 → QQ 最后兜底），仍失败才报无歌词。
+  let settled = false;
+  const deliver = (lines, tr, prov) => {
+    if (settled) { if (lines) cb(lines, tr, prov, true); return; }
+    settled = true; cb(lines, tr, prov);
+  };
+  setTimeout(() => { if (!settled) { settled = true; cb(null, null, null, true); } }, 2800);
+  const raceThree = (relaxed, next) => {
+    let pending = 3, hit = false;
+    const wrap = (lines, tr, prov) => {
+      if (hit) return;
+      if (lines) { hit = true; deliver(lines, tr, prov); }
+      else if (--pending === 0) next();
+    };
+    fetchNetease(name, artist, durationMs, wrap, relaxed);
+    fetchKugou(name, artist, durationMs, wrap, relaxed);
+    fetchLrclib(name, artist, durationMs, wrap, relaxed);
+  };
+  const qqLast = (relaxed, next) => {
+    fetchQQ(name, artist, durationMs, (lines, tr, prov) => {
+      if (lines) deliver(lines, tr, prov); else next();
+    }, relaxed);
+  };
+  raceThree(false, () => qqLast(false, () =>
+    raceThree(true, () => qqLast(true, () => deliver(null)))));
 }
-function fetchNetease(name, artist, durationMs, cb) {
+function fetchNetease(name, artist, durationMs, cb, relaxed) {
   const next = () => cb(null);
   const q = encodeURIComponent(name + ' ' + artist);
   $httpClient.get({
@@ -228,7 +253,7 @@ function fetchNetease(name, artist, durationMs, cb) {
       const songs = JSON.parse(data).result.songs || [];
       song = pickBest(songs, name, artist, durationMs, s => ({
         title: s.name, artist: (s.artists || []).map(a => a.name).join(' '), durMs: s.duration || 0
-      }));
+      }), relaxed);
     } catch (e) {}
     if (!song) return next();
     $httpClient.get({
@@ -243,7 +268,7 @@ function fetchNetease(name, artist, durationMs, cb) {
     });
   });
 }
-function fetchQQ(name, artist, durationMs, cb) {
+function fetchQQ(name, artist, durationMs, cb, relaxed) {
   const next = () => cb(null);
   const q = encodeURIComponent(name + ' ' + artist);
   const headers = { 'User-Agent': 'Mozilla/5.0', Referer: 'https://y.qq.com/portal/player.html' };
@@ -256,7 +281,7 @@ function fetchQQ(name, artist, durationMs, cb) {
       const list = JSON.parse(data).data.song.list || [];
       song = pickBest(list, name, artist, durationMs, s => ({
         title: s.name || s.title, artist: (s.singer || []).map(a => a.name).join(' '), durMs: (s.interval || 0) * 1000
-      }));
+      }), relaxed);
     } catch (e) {}
     if (!song || !song.mid) return next();
     $httpClient.get({
@@ -270,7 +295,7 @@ function fetchQQ(name, artist, durationMs, cb) {
     });
   });
 }
-function fetchKugou(name, artist, durationMs, cb) {
+function fetchKugou(name, artist, durationMs, cb, relaxed) {
   const next = () => cb(null);
   const q = encodeURIComponent(name + ' ' + artist);
   const headers = { 'User-Agent': 'Mozilla/5.0' };
@@ -283,7 +308,7 @@ function fetchKugou(name, artist, durationMs, cb) {
       const list = JSON.parse(data).data.lists || [];
       song = pickBest(list, name, artist, durationMs, s => ({
         title: (s.SongName || '').replace(/<[^>]+>/g, ''), artist: (s.SingerName || '').replace(/<[^>]+>/g, ''), durMs: (s.Duration || 0) * 1000
-      }));
+      }), relaxed);
     } catch (e) {}
     if (!song || !song.FileHash) return next();
     $httpClient.get({
@@ -310,7 +335,7 @@ function fetchKugou(name, artist, durationMs, cb) {
     });
   });
 }
-function fetchLrclib(name, artist, durationMs, cb) {
+function fetchLrclib(name, artist, durationMs, cb, relaxed) {
   // 证据 2026-12-31：《說書人》小瀋陽(255384ms) 四家搜索全 200 但无一取词：
   // 网易/QQ/酷狗繁体查询无精确版被严格匹配挡掉；LRCLIB 歌名+歌手(繁)返回空，
   // 只搜歌名有 說書人/小沈陽 255s、256s 同步版。空结果时只搜歌名重试，
@@ -326,7 +351,7 @@ function fetchLrclib(name, artist, durationMs, cb) {
           .sort((a, b) => (b.syncedLyrics ? 1 : 0) - (a.syncedLyrics ? 1 : 0));
         const hit = pickBest(arr, name, artist, durationMs, x => ({
           title: x.trackName || x.name, artist: x.artistName, durMs: (x.duration || 0) * 1000
-        }));
+        }), relaxed);
         if (!hit) return done(false);
         const lines = hit.syncedLyrics ? parseLrc(hit.syncedLyrics)
           : hit.plainLyrics.split('\n').map(w => ({ t: 0, w: w.trim() }));

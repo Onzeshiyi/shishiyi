@@ -1,5 +1,5 @@
 #!name = Spotify 自写（去广告+双语歌词+无歌词注入）
-#!desc = 自己写的：拦广告接口；英文歌词用微软 Edge 免费翻译注入中文双语；Spotify 没歌词的歌从网易云/QQ/酷狗/LRCLIB 找歌词注入；nebula/remote-config 配置改写 free→premium 属性并关 capping 配额开关。服务端配额/Very High/离线授权是服务端权限，插件改不了。启用后重登一次生效。
+#!desc = 自己写的：拦广告接口；英文歌词用微软 Edge 免费翻译注入中文双语；Spotify 没歌词的歌从网易云/酷狗/LRCLIB 竞速找歌词注入，QQ 最后兜底，全失败放宽时长差至5秒重查；nebula/remote-config 配置改写 free→premium 属性并关 capping 配额开关。服务端配额/Very High/离线授权是服务端权限，插件改不了。启用后重登一次生效。
 #!author = Muse
 #!loon_version = 3.5.1(983)
 
