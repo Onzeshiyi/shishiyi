@@ -279,21 +279,30 @@ function fetchKugou(name, artist, durationMs, cb) {
   });
 }
 function fetchLrclib(name, artist, durationMs, cb) {
-  $httpClient.get({
-    url: 'https://lrclib.net/api/search?track_name=' + encodeURIComponent(name) + '&artist_name=' + encodeURIComponent(artist),
-    headers: { 'User-Agent': 'SpotifyOwn Loon plugin' }
-  }, (err, resp, data) => {
-    try {
-      const arr = JSON.parse(data) || [];
-      const hit = arr.filter(x => x.syncedLyrics).sort((a, b) =>
-        Math.abs(a.duration * 1000 - durationMs) - Math.abs(b.duration * 1000 - durationMs))[0]
-        || arr.find(x => x.plainLyrics);
-      if (!hit) return cb(null);
-      const lines = hit.syncedLyrics ? parseLrc(hit.syncedLyrics)
-        : hit.plainLyrics.split('\n').map(w => ({ t: 0, w: w.trim() }));
-      if (!finishExternal(lines, null, 'LRCLIB', cb)) cb(null);
-    } catch (e) { cb(null); }
-  });
+  // 证据 2026-12-31：《說書人》小瀋陽(255384ms) 四家搜索全 200 但无一取词：
+  // 网易/QQ/酷狗繁体查询无精确版被严格匹配挡掉；LRCLIB 歌名+歌手(繁)返回空，
+  // 只搜歌名有 說書人/小沈陽 255s、256s 同步版。空结果时只搜歌名重试，
+  // 再按歌名精确+时长差<3秒(或歌手对上)严格选，防错版。
+  const attempt = (withArtist, done) => {
+    $httpClient.get({
+      url: 'https://lrclib.net/api/search?track_name=' + encodeURIComponent(name) +
+        (withArtist ? '&artist_name=' + encodeURIComponent(artist) : ''),
+      headers: { 'User-Agent': 'SpotifyOwn Loon plugin' }
+    }, (err, resp, data) => {
+      try {
+        const arr = (JSON.parse(data) || []).filter(x => x.syncedLyrics || x.plainLyrics)
+          .sort((a, b) => (b.syncedLyrics ? 1 : 0) - (a.syncedLyrics ? 1 : 0));
+        const hit = pickBest(arr, name, artist, durationMs, x => ({
+          title: x.trackName || x.name, artist: x.artistName, durMs: (x.duration || 0) * 1000
+        }));
+        if (!hit) return done(false);
+        const lines = hit.syncedLyrics ? parseLrc(hit.syncedLyrics)
+          : hit.plainLyrics.split('\n').map(w => ({ t: 0, w: w.trim() }));
+        done(finishExternal(lines, null, 'LRCLIB', cb));
+      } catch (e) { done(false); }
+    });
+  };
+  attempt(true, ok => { if (!ok) attempt(false, ok2 => { if (!ok2) cb(null); }); });
 }
 
 // ---------- has_lyrics 强制开启（无歌词歌也显示歌词卡片）----------
