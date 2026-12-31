@@ -438,8 +438,77 @@ function rewriteExtMetaResponse(bytes) {
   return changed ? out : null;
 }
 
+// ---------- 预取（提前到搜索/ext-meta 阶段）----------
+// 证据 2026-12-31 13:06：scroll 阶段预取+color-lyrics 轮询 6s 仍无卡片，
+// 卡片区在播放页构建时已定型。预取必须在用户点播前完成：ext-meta 请求
+// （搜索/列表阶段就会发，带 spotify:track URI）和 searchview 响应里
+// 先把外部歌词查好写缓存，再放行响应；点播时 color-lyrics 直接命中缓存
+// 瞬间注入。查不到写负缓存（1 小时），避免每次 ext-meta 都阻塞。
+function extCacheKey(id) { return 'spotify-own-ext-' + id; }
+function extCacheFresh(id) {
+  try {
+    const c = $persistentStore.read(extCacheKey(id));
+    if (!c) return false;
+    const j = JSON.parse(c);
+    if (j.l && j.l.length >= 8) return true;
+    return !!(j.none && Date.now() - j.none < 3600000);
+  } catch (e) { return false; }
+}
+function fetchTrackMeta(id, cb) {
+  $httpClient.get({
+    url: 'https://open.spotify.com/embed/track/' + id,
+    headers: { 'User-Agent': 'Mozilla/5.0' }
+  }, (err, resp, data) => {
+    let name = '', artist = '', dur = 0;
+    try {
+      const html = data || '';
+      const tm = html.match(/"title":"((?:[^"\\]|\\.)*)","artists":\[([^\]]*)\]/);
+      if (tm) {
+        name = JSON.parse('"' + tm[1] + '"');
+        artist = (tm[2].match(/"name":"((?:[^"\\]|\\.)*)"/g) || [])
+          .map(s => JSON.parse('"' + s.match(/"name":"((?:[^"\\]|\\.)*)"/)[1] + '"')).join(' ');
+      }
+      const dm = html.match(/"duration":(\d+)/);
+      if (dm) dur = +dm[1];
+    } catch (e) {}
+    cb(name, artist, dur);
+  });
+}
+function prefetchTrack(id, cb) {
+  if (extCacheFresh(id)) return cb();
+  fetchTrackMeta(id, (name, artist, dur) => {
+    if (!name) { try { $persistentStore.write(JSON.stringify({ none: Date.now() }), extCacheKey(id)); } catch (e) {} return cb(); }
+    fetchExternal(name, artist, dur, (lines, translated, provider) => {
+      try {
+        $persistentStore.write(lines
+          ? JSON.stringify({ l: lines.map(x => [x.t, x.w]), tr: translated || null, p: provider })
+          : JSON.stringify({ none: Date.now() }), extCacheKey(id));
+      } catch (e) {}
+      cb();
+    });
+  });
+}
+// 并行预取至多 3 首未缓存曲目，全部完成或 5s 超时后放行
+function prefetchTracks(ids, cb) {
+  const todo = [];
+  (ids || []).forEach(id => { if (id && todo.indexOf(id) < 0 && !extCacheFresh(id)) todo.push(id); });
+  const batch = todo.slice(0, 3);
+  if (!batch.length) return cb();
+  let left = batch.length, fired = false;
+  const go = () => { if (!fired) { fired = true; cb(); } };
+  setTimeout(go, 5000);
+  batch.forEach(id => prefetchTrack(id, () => { if (--left === 0) go(); }));
+}
+function trackIdsFromText(txt) {
+  const ids = [];
+  const re = /spotify:track:([A-Za-z0-9]{22})/g;
+  let m;
+  while ((m = re.exec(txt || '')) && ids.length < 10) if (ids.indexOf(m[1]) < 0) ids.push(m[1]);
+  return ids;
+}
+
 // ---------- 主流程 ----------
-function handleNoLyrics(poll) {
+function handleNoLyrics() {
   const extKey = 'spotify-own-ext-' + trackId;
   try {
     const c = typeof $persistentStore !== 'undefined' && $persistentStore.read(extKey);
@@ -457,28 +526,11 @@ function handleNoLyrics(poll) {
       }
     }
   } catch (e) {}
-  // 证据 2026-12-31 12:57：scroll 与 color-lyrics 同秒发出、scroll 0.2s 返回定型，
-  // 注入 4.5-5.7s 才完成，卡片区已按无歌词构建、只剩单行。scroll 脚本先预取写缓存
-  // 并阻塞 scroll 返回，这里轮询缓存等它，歌词与卡片区同时就绪。
-  if ((poll || 0) < 40) return setTimeout(() => handleNoLyrics((poll || 0) + 1), 150);
+  // 不再轮询等 scroll 预取（13:06 实证仍无卡片）：缓存应已在搜索/ext-meta
+  // 阶段预取好；没命中就直接查，至少保证单行歌词。
   // 证据：api.spotify.com/v1/tracks 用 spclient 请求头恒 404，四家歌词源根本没启动。
   // 改用公开 embed 页拿歌名/歌手/时长（免鉴权，实测含 title/artists/duration）。
-  $httpClient.get({
-    url: 'https://open.spotify.com/embed/track/' + trackId,
-    headers: { 'User-Agent': 'Mozilla/5.0' }
-  }, (err, resp, data) => {
-    let name = '', artist = '', dur = 0;
-    try {
-      const html = data || '';
-      const tm = html.match(/"title":"((?:[^"\\]|\\.)*)","artists":\[([^\]]*)\]/);
-      if (tm) {
-        name = JSON.parse('"' + tm[1] + '"');
-        artist = (tm[2].match(/"name":"((?:[^"\\]|\\.)*)"/g) || [])
-          .map(s => JSON.parse('"' + s.match(/"name":"((?:[^"\\]|\\.)*)"/)[1] + '"')).join(' ');
-      }
-      const dm = html.match(/"duration":(\d+)/);
-      if (dm) dur = +dm[1];
-    } catch (e) {}
+  fetchTrackMeta(trackId, (name, artist, dur) => {
     if (!name) return $done({});
     fetchExternal(name, artist, dur, (lines, translated, provider) => {
       if (!lines) return $done({});
@@ -500,11 +552,14 @@ function handleNoLyrics(poll) {
 
 try {
   if (typeof $response === 'undefined' || !$response) {
-    // http-request：extended-metadata 请求改写
+    // http-request：extended-metadata 请求改写 + 预取歌词写缓存。
+    // 搜索/列表阶段就会发 ext-meta，此时预取并阻塞请求放行，
+    // 用户点播时缓存已就绪；响应侧翻 has_lyrics 不变。
     const rb = $request.body;
     const rbytes = rb instanceof Uint8Array ? rb : new Uint8Array(rb || []);
     const fixedReq = rbytes.length ? rewriteExtMetaRequest(rbytes) : null;
-    $done(fixedReq ? { body: new Uint8Array(fixedReq) } : {});
+    const finishReq = () => $done(fixedReq ? { body: new Uint8Array(fixedReq) } : {});
+    prefetchTracks(trackIdsFromText(dec(rbytes)), finishReq);
   } else if (/scrollsita\/v\d+\/scroll\//.test($request.url)) {
     // 播放页下方卡片列表：广告条目带 aet 追踪链接/npv-scroll 标记，整条删掉，其余卡片保留
     const b1 = $response.body;
@@ -524,40 +579,22 @@ try {
         out1.push(...fieldBytes(1, kept));
       } else out1.push(...f.raw);
     });
-    const finishScroll = () => $done(changed ? { body: new Uint8Array(out1) } : {});
-    const sm = $request.url.match(/spotify:track:(\w+)/);
-    const sKey = sm && ('spotify-own-ext-' + sm[1]);
-    let cachedScroll = null;
-    try { cachedScroll = sKey && $persistentStore.read(sKey); } catch (e) {}
-    if (!sm || cachedScroll) finishScroll();
-    else {
-      // 预取外部歌词写缓存后再放行 scroll，逼卡片区在歌词就绪后构建；6s 超时兜底
-      let scrollDone = false;
-      const go = () => { if (!scrollDone) { scrollDone = true; finishScroll(); } };
-      setTimeout(go, 6000);
-      $httpClient.get({ url: 'https://open.spotify.com/embed/track/' + sm[1], headers: { 'User-Agent': 'Mozilla/5.0' } }, (err, resp, data) => {
-        let name = '', artist = '', dur = 0;
-        try {
-          const tm = (data || '').match(/"title":"((?:[^"\\]|\\.)*)","artists":\[([^\]]*)\]/);
-          if (tm) { name = JSON.parse('"' + tm[1] + '"'); artist = (tm[2].match(/"name":"((?:[^"\\]|\\.)*)"/g) || []).map(x => JSON.parse('"' + x.match(/"name":"((?:[^"\\]|\\.)*)"/)[1] + '"')).join(' '); }
-          const dm = (data || '').match(/"duration":(\d+)/); if (dm) dur = +dm[1];
-        } catch (e) {}
-        if (!name) return go();
-        fetchExternal(name, artist, dur, (lines, translated, provider) => {
-          if (lines) { try { $persistentStore.write(JSON.stringify({ l: lines.map(x => [x.t, x.w]), tr: translated || null, p: provider }), sKey); } catch (e) {} }
-          go();
-        });
-      });
-    }
+    // scroll 不再阻塞预取（太晚，卡片区已定型）；预取已提前到 ext-meta/searchview
+    $done(changed ? { body: new Uint8Array(out1) } : {});
   } else if (/extended-metadata|\/metadata\/4\/|playlist\/v2\/|connect-state\/v1\/|collection\/v2\/|searchview\/v\d+\/|casita\/v\d+\//.test($request.url)) {
     const b0 = $response.body;
     const bytes0 = b0 instanceof Uint8Array ? b0 : new Uint8Array(b0 || []);
     // JSON 形态直接改 has_lyrics / hasLyrics（含字符串 "false" 与 lyrics_available 变体）
     const txt0 = dec(bytes0);
     if (/has_lyrics|hasLyrics|lyrics_available|lyricsAvailable/.test(txt0)) {
-      $done({ body: txt0
+      const flipped = txt0
         .replace(/"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)"\s*:\s*false/g, '"$1":true')
-        .replace(/"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)"\s*:\s*"false"/g, '"$1":"true"') });
+        .replace(/"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)"\s*:\s*"false"/g, '"$1":"true"');
+      // searchview 是点播前最后阶段：翻 has_lyrics 的同时预取前几首写缓存再放行
+      if (/searchview\/v\d+\//.test($request.url)) prefetchTracks(trackIdsFromText(txt0), () => $done({ body: flipped }));
+      else $done({ body: flipped });
+    } else if (/searchview\/v\d+\//.test($request.url)) {
+      prefetchTracks(trackIdsFromText(txt0), () => $done({}));
     } else if (/extended-metadata/.test($request.url)) {
       const fixedExt = rewriteExtMetaResponse(bytes0);
       const fixed = fixedExt || forceHasLyrics(bytes0, 0);
