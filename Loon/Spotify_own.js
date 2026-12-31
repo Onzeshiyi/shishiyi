@@ -85,6 +85,27 @@ function translate(texts, cb) {
 }
 
 // ---------- 构造双语响应 ----------
+// 制作信息行判定（preview 跳过，正文保留）：shi 2026-12-31 截图预览全是制作信息，
+// 旧过滤只认「词/曲/编曲…:」开头，漏了制作人/词曲/OP/SP/版权/英文 credits 等格式。
+function isCreditLine(w, idx) {
+  const s = (w || '').trim().replace(/[【】\[\]()（）]/g, '').trim();
+  if (!s) return true;
+  if (/^(©|℗|\(c\)|\(p\))/i.test(s)) return true;
+  if (/版权|未经许可|不得翻唱|歌词来自|本歌词|来源[:：]|出品|发行|制作公司|唱片公司/.test(s)) return true;
+  if (/^(OP|SP|CP)\b/i.test(s)) return true;
+  const kw = '作词|作曲|词曲|词|曲|编曲|制作人|制作|监制|统筹|策划|推广|演唱|歌手|原唱|翻唱|混音|录音|母带|吉他|贝斯|鼓|键盘|和声|配唱|弦乐|管乐|音乐总监|出品人|发行人|艺人|词作者|曲作者';
+  if (new RegExp('^(' + kw + ')\\s*[:：/／]').test(s)) return true;
+  if (new RegExp('^(' + kw + ')\\s+\\S').test(s) && s.length <= 30) return true;
+  if (/^(制作人|制作|编曲|作词|作曲|词曲|监制|混音|母带|统筹|策划)/.test(s) && s.length <= 16) return true;
+  // 「标签：人名」形态且标签含制作类关键词（标签限长，避免误伤正文冒号句）
+  const m = s.match(/^([^:：]{1,12})[:：]\s*\S/);
+  if (m && new RegExp(kw).test(m[1])) return true;
+  if (/^(lyrics?|music|words?|written|composed|arranged|produced|producer|composer|arranger|vocal|singers?|artist|mixing|mastering|recorded|copyright)\b[^:：]{0,20}[:：]/i.test(s)) return true;
+  if (/\b(lyrics|music|written|composed|arranged|produced)\s+by\b/i.test(s)) return true;
+  // 开头「歌名 - 歌手」署名行（各种横线），只在前几行判定防误伤正文
+  if ((idx === undefined || idx < 15) && /\s[-–—]\s/.test(s) && s.length <= 40) return true;
+  return false;
+}
 function buildResponse(lines, translated, providerName, coverColor) {
   // lines: [{t:ms, w:words}]
   let lyrics = [];
@@ -113,29 +134,34 @@ function buildResponse(lines, translated, providerName, coverColor) {
   // 自带响应另有 8=1、14=1（抓包实证），一并写上与原生形态对齐
   lyrics.push(...fieldVarint(8, 1));
   lyrics.push(...fieldVarint(14, 1));
-  lines.filter(l => l.w && l.w.trim() && !/^(词|曲|编曲|制作|作词|作曲|演唱|歌手)[:：]/.test(l.w.trim()) && l.w.indexOf(' - ') < 0).slice(0, 5).forEach(l => {
-    const i = lines.indexOf(l);
+  // preview 跳过全部制作信息行，从正文起取 5 行；过滤后不足 5 行再用其余行补齐防空卡
+  const previewIdx = [];
+  lines.forEach((l, i) => { if (previewIdx.length < 5 && l.w && l.w.trim() && !isCreditLine(l.w, i)) previewIdx.push(i); });
+  if (previewIdx.length < 5) lines.forEach((l, i) => { if (previewIdx.length < 5 && l.w && l.w.trim() && previewIdx.indexOf(i) < 0) previewIdx.push(i); });
+  previewIdx.forEach(i => {
+    const l = lines[i];
     const tr = translated && translated[i];
     const w = (tr && tr !== l.w) ? (l.w + '\n' + tr) : l.w;
     lyrics.push(...fieldBytes(17, [...fieldVarint(1, l.t), ...fieldString(2, w)]));
   });
   // 背景色按专辑封面主色（shi 2026-12-31：卡片蓝灰与播放页酒红不搭）。
   // coverColor=[r,g,b] 封面平均色，压暗+提饱和贴近播放页背景；文字/高亮按亮度选黑白保对比。
-  let bg = -10455396, fg = -16777216, hi = -1;
+  // 无封面色时用中性深灰，不再用旧蓝灰（0xff60769c，与酒红等主题明显不搭）
+  let bg = (0xff3a3a3a) | 0, fg = -1, hi = -1;
   if (coverColor && coverColor.length === 3) {
     let [r, g, b] = coverColor;
-    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), avg = (r + g + b) / 3;
-    const sat = 1.45;
+    const avg = (r + g + b) / 3;
+    const sat = 1.35;
     r = avg + (r - avg) * sat; g = avg + (g - avg) * sat; b = avg + (b - avg) * sat;
     const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    const target = 105; // 播放页背景为压暗主色，卡片取中暗调
+    const target = 92; // 播放页背景为压暗主色，卡片取接近主题的暗调
     const k = lum > 0 ? Math.min(1.15, target / lum) : 1;
     r = Math.max(0, Math.min(255, Math.round(r * k)));
     g = Math.max(0, Math.min(255, Math.round(g * k)));
     b = Math.max(0, Math.min(255, Math.round(b * k)));
     bg = (0xff000000 | (r << 16) | (g << 8) | b) | 0;
-    // 文字/高亮对齐原生形态（抓包381：红棕底/黑字/白高亮），背景压到中暗调保黑字可读
-    fg = -16777216; hi = -1;
+    const bgLum = 0.299 * r + 0.587 * g + 0.114 * b;
+    fg = bgLum < 110 ? -1 : -16777216; hi = -1;
   }
   const colors = [...fieldVarint(1, bg), ...fieldVarint(2, fg), ...fieldVarint(3, hi)];
   return new Uint8Array([...fieldBytes(1, lyrics), ...fieldBytes(2, colors)]);
@@ -531,9 +557,20 @@ function extCacheFresh(id) {
     const c = $persistentStore.read(extCacheKey(id));
     if (!c) return false;
     const j = JSON.parse(c);
-    if (j.l && j.l.length >= 8) return true;
+    if (j.l && j.l.length >= 8) {
+      // 已缓存旧歌无颜色字段时不算新鲜，触发预取强制补封面色
+      //（旧缓存卡片恒蓝灰，shi 2026-12-31 截图实证）；补色失败 6 小时内不重复阻塞
+      if (j.c && j.c.length === 3) return true;
+      return !!(j.ct && Date.now() - j.ct < 21600000);
+    }
     return !!(j.none && Date.now() - j.none < 3600000);
   } catch (e) { return false; }
+}
+function readExtCache(id) {
+  try {
+    const c = typeof $persistentStore !== 'undefined' && $persistentStore.read(extCacheKey(id));
+    return c ? JSON.parse(c) : null;
+  } catch (e) { return null; }
 }
 
 // 封面主色：取 64px 小图，纯 JS 解 JPEG 的 DC 系数求平均色（不引解码库）。
@@ -595,16 +632,17 @@ function jpegAvgColor(bytes) {
     const decode = map => { let code = 0; for (let l = 1; l <= 16; l++) { code = (code << 1) | getBit(); const s = map[l + ':' + code]; if (s !== undefined) return s; } return 0; };
     const extend = (v, n) => n === 0 ? 0 : (v < (1 << (n - 1)) ? v - (1 << n) + 1 : v);
     const dcPred = comps.map(() => 0), sums = comps.map(() => 0), cnts = comps.map(() => 0);
-    const maxH = Math.max(...comps.map(c => c.h)), maxV = Math.max(...comps.map(c => c.v));
-    // 64px 图 MCU 数有限，解到熵数据耗尽为止，DC 平均即全图平均
+    const samples = []; // 每 MCU 一个 RGB 样本，用于取饱和主色
+    // 64px 图 MCU 数有限，解到熵数据耗尽为止
     let guard = 0;
     while (bitPos < ent.length * 8 - 16 && guard++ < 100000) {
+      const mcu = comps.map(() => []);
       comps.forEach((c, ci) => {
         for (let by = 0; by < c.v; by++) for (let bx = 0; bx < c.h; bx++) {
           const t = decode(huff['0:' + c.td]);
           dcPred[ci] += extend(getBits(t), t);
-          sums[ci] += dcPred[ci] * (quant[c.tq] || 1) / 8 + 128;
-          cnts[ci]++;
+          const val = dcPred[ci] * (quant[c.tq] || 1) / 8 + 128;
+          sums[ci] += val; cnts[ci]++; mcu[ci].push(val);
           let k = 1;
           while (k < 64) {
             const rs = decode(huff['1:' + c.ta]);
@@ -614,10 +652,33 @@ function jpegAvgColor(bytes) {
           }
         }
       });
+      if (mcu[0].length && mcu[1].length && mcu[2].length) {
+        const avgOf = a => a.reduce((x, y) => x + y, 0) / a.length;
+        const Y = avgOf(mcu[0]), Cb = avgOf(mcu[1]) - 128, Cr = avgOf(mcu[2]) - 128;
+        const clamp0 = v => Math.max(0, Math.min(255, v));
+        samples.push([clamp0(Y + 1.402 * Cr), clamp0(Y - 0.34414 * Cb - 0.71414 * Cr), clamp0(Y + 1.772 * Cb)]);
+      }
     }
     if (!cnts[0]) return null;
-    const Y = sums[0] / cnts[0], Cb = sums[1] / cnts[1] - 128, Cr = sums[2] / cnts[2] - 128;
     const clamp = v => Math.max(0, Math.min(255, Math.round(v)));
+    // 全图平均会被人物/白底稀释成灰（酒红封面平均出蓝灰，shi 截图实证）。
+    // 改取饱和主色：按量化色桶聚类，权重=饱和度，取最重桶的平均；
+    // 无明显饱和色时回退全图平均。
+    const bins = {};
+    samples.forEach(([r, g, b]) => {
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (sat < 28 || lum < 22 || lum > 195) return;
+      const key = (r >> 5) + ',' + (g >> 5) + ',' + (b >> 5);
+      const bin = bins[key] || (bins[key] = { w: 0, n: 0, r: 0, g: 0, b: 0 });
+      bin.w += sat; bin.n++; bin.r += r; bin.g += g; bin.b += b;
+    });
+    let best = null;
+    Object.keys(bins).forEach(k => { if (!best || bins[k].w > best.w) best = bins[k]; });
+    if (best && best.n >= Math.max(2, samples.length * 0.03)) {
+      return [clamp(best.r / best.n), clamp(best.g / best.n), clamp(best.b / best.n)];
+    }
+    const Y = sums[0] / cnts[0], Cb = sums[1] / cnts[1] - 128, Cr = sums[2] / cnts[2] - 128;
     return [clamp(Y + 1.402 * Cr), clamp(Y - 0.34414 * Cb - 0.71414 * Cr), clamp(Y + 1.772 * Cb)];
   } catch (e) { return null; }
 }
@@ -661,6 +722,20 @@ function prefetchTrack(id, cb) {
     if (Date.now() - lock < 10000) return cb();
     $persistentStore.write(String(Date.now()), lockKey);
   } catch (e) {}
+  // 已缓存歌词但无颜色：只补封面色合并写回，不重查歌词、不覆盖旧缓存
+  const cached = readExtCache(id);
+  if (cached && cached.l && cached.l.length >= 8 && !(cached.c && cached.c.length === 3)) {
+    return fetchTrackMeta(id, (name, artist, dur, cover) => {
+      fetchCoverColor(cover, color => {
+        try {
+          if (color) { cached.c = color; delete cached.ct; }
+          else cached.ct = Date.now();
+          $persistentStore.write(JSON.stringify(cached), extCacheKey(id));
+        } catch (e) {}
+        cb();
+      });
+    });
+  }
   fetchTrackMeta(id, (name, artist, dur, cover) => {
     if (!name) { try { $persistentStore.write(JSON.stringify({ none: Date.now() }), extCacheKey(id)); } catch (e) {} return cb(); }
     let color = null, colorDone = false, lyricResult = null, fired = false;
@@ -669,7 +744,7 @@ function prefetchTrack(id, cb) {
       fired = true;
       const [lines, translated, provider, transient] = lyricResult;
       try {
-        if (lines) $persistentStore.write(JSON.stringify({ l: lines.map(x => [x.t, x.w]), tr: translated || null, p: provider, c: color }), extCacheKey(id));
+        if (lines) $persistentStore.write(JSON.stringify({ l: lines.map(x => [x.t, x.w]), tr: translated || null, p: provider, c: color, ct: color ? undefined : Date.now() }), extCacheKey(id));
         else if (!transient) $persistentStore.write(JSON.stringify({ none: Date.now() }), extCacheKey(id));
       } catch (e) {}
       cb();
@@ -677,7 +752,7 @@ function prefetchTrack(id, cb) {
     fetchCoverColor(cover, c => { color = c; colorDone = true; finish(); });
     fetchExternal(name, artist, dur, (lines, translated, provider, transient) => {
       if (fired && lines) { // 截止后迟到命中：补写缓存，下次首播即出
-        try { $persistentStore.write(JSON.stringify({ l: lines.map(x => [x.t, x.w]), tr: translated || null, p: provider, c: color }), extCacheKey(id)); } catch (e) {}
+        try { $persistentStore.write(JSON.stringify({ l: lines.map(x => [x.t, x.w]), tr: translated || null, p: provider, c: color, ct: color ? undefined : Date.now() }), extCacheKey(id)); } catch (e) {}
         return;
       }
       lyricResult = [lines, translated, provider, transient];
@@ -830,14 +905,28 @@ function handleNoLyrics() {
     if (c) {
       const j = JSON.parse(c); if (j.l) { j.lines=j.l.map(x=>({t:x[0],w:x[1]})); j.translated=j.tr||null; j.provider=j.p; }
       if (j.lines && j.lines.length >= 8) {
-        const body0 = buildResponse(j.lines, j.translated || null, j.provider, j.c || null);
-        const headers0 = Object.assign({}, $response.headers || {}, {
-          'Content-Type': 'application/vnd.google.protobuf',
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
-          'Content-Length': String(body0.length)
+        const respondCached = color => {
+          const body0 = buildResponse(j.lines, j.translated || null, j.provider, color || null);
+          const headers0 = Object.assign({}, $response.headers || {}, {
+            'Content-Type': 'application/vnd.google.protobuf',
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            'Content-Length': String(body0.length)
+          });
+          delete headers0['content-length']; delete headers0['Content-Encoding']; delete headers0['content-encoding'];
+          $done({ status: 200, headers: headers0, body: body0, response: { status: 200, headers: headers0, body: body0 } });
+        };
+        if (j.c && j.c.length === 3) return respondCached(j.c);
+        // 已缓存旧歌无颜色：当场强制补封面色再注入（不再出蓝灰卡），补到写回缓存
+        return fetchTrackMeta(trackId, (name, artist, dur, cover) => {
+          fetchCoverColor(cover, color => {
+            try {
+              if (color) { j.c = color; delete j.ct; } else j.ct = Date.now();
+              if (j.l) { delete j.lines; delete j.translated; delete j.provider; }
+              $persistentStore.write(JSON.stringify(j), extKey);
+            } catch (e) {}
+            respondCached(color);
+          });
         });
-        delete headers0['content-length']; delete headers0['Content-Encoding']; delete headers0['content-encoding'];
-        return $done({ status: 200, headers: headers0, body: body0, response: { status: 200, headers: headers0, body: body0 } });
       }
     }
   } catch (e) {}
@@ -855,7 +944,7 @@ function handleNoLyrics() {
       if (!lines) return $done({});
       // Loon http-response 改状态/头/体是顶层 {status,headers,body}；
       // {response:{...}} 是 http-request 的假响应格式，用在这里 404 不会变成 200（2026-12-31 实证）。
-      try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider, c: color }), extKey); } catch (e) {}
+      try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider, c: color, ct: color ? undefined : Date.now() }), extKey); } catch (e) {}
       const body = buildResponse(lines, translated, provider, color);
       const headers = Object.assign({}, $response.headers || {}, {
         'Content-Type': 'application/vnd.google.protobuf',
@@ -869,7 +958,7 @@ function handleNoLyrics() {
     fetchCoverColor(cover, c => { color = c; colorDone = true; finish(); });
     fetchExternal(name, artist, dur, (lines, translated, provider, transient) => {
       if (fired && lines) {
-        try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider, c: color }), extKey); } catch (e) {}
+        try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider, c: color, ct: color ? undefined : Date.now() }), extKey); } catch (e) {}
         return;
       }
       lyricResult = [lines, translated, provider, transient];
