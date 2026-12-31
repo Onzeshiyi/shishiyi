@@ -394,16 +394,23 @@ function rewriteExtMetaResponse(bytes) {
 
 // ---------- 主流程 ----------
 function handleNoLyrics() {
-  const headers = {};
-  Object.keys($request.headers || {}).forEach(k => {
-    if (!/^(host|content-length|accept-encoding)$/i.test(k)) headers[k] = $request.headers[k];
-  });
-  headers.Accept = 'application/json';
-  $httpClient.get({ url: 'https://api.spotify.com/v1/tracks?ids=' + trackId, headers }, (err, resp, data) => {
+  // 证据：api.spotify.com/v1/tracks 用 spclient 请求头恒 404，四家歌词源根本没启动。
+  // 改用公开 embed 页拿歌名/歌手/时长（免鉴权，实测含 title/artists/duration）。
+  $httpClient.get({
+    url: 'https://open.spotify.com/embed/track/' + trackId,
+    headers: { 'User-Agent': 'Mozilla/5.0' }
+  }, (err, resp, data) => {
     let name = '', artist = '', dur = 0;
     try {
-      const t = JSON.parse(data).tracks[0];
-      name = t.name; artist = (t.artists || []).map(a => a.name).join(' '); dur = t.duration_ms || 0;
+      const html = data || '';
+      const tm = html.match(/"title":"((?:[^"\\]|\\.)*)","artists":\[([^\]]*)\]/);
+      if (tm) {
+        name = JSON.parse('"' + tm[1] + '"');
+        artist = (tm[2].match(/"name":"((?:[^"\\]|\\.)*)"/g) || [])
+          .map(s => JSON.parse('"' + s.match(/"name":"((?:[^"\\]|\\.)*)"/)[1] + '"')).join(' ');
+      }
+      const dm = html.match(/"duration":(\d+)/);
+      if (dm) dur = +dm[1];
     } catch (e) {}
     if (!name) return $done({});
     fetchExternal(name, artist, dur, (lines, translated, provider) => {
