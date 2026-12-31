@@ -426,11 +426,15 @@ function handleNoLyrics() {
       if (!lines) return $done({});
       // Loon http-response 改状态/头/体是顶层 {status,headers,body}；
       // {response:{...}} 是 http-request 的假响应格式，用在这里 404 不会变成 200（2026-12-31 实证）。
-      $done({
-        status: 200,
-        headers: { 'Content-Type': 'application/vnd.google.protobuf', 'Cache-Control': 'no-store' },
-        body: buildResponse(lines, translated, provider)
+      const body = buildResponse(lines, translated, provider);
+      const headers = Object.assign({}, $response.headers || {}, {
+        'Content-Type': 'application/vnd.google.protobuf',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        'Content-Length': String(body.length)
       });
+      delete headers['content-length']; delete headers['Content-Encoding']; delete headers['content-encoding'];
+      // 顶层与嵌套双写：不同 Loon 版本对改状态码的接受格式不一致（2026-12-31 DeepSeek/Qwen 并行分析）
+      $done({ status: 200, headers, body, response: { status: 200, headers, body } });
     });
   });
 }
