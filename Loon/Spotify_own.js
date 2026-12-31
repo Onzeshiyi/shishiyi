@@ -321,13 +321,41 @@ function isTrackLike(fields) {
   const gid = fields.find(f => f.no === 1 && f.wt === 2);
   const name = fields.find(f => f.no === 2 && f.wt === 2);
   const dur = fields.find(f => f.no === 7 && f.wt === 0);
-  return gid && gid.data.length === 16 && name && name.data.length > 0 && dur && dur.v > 1000;
+  const albumOrArtist = fields.find(f => (f.no === 3 || f.no === 4) && f.wt === 2);
+  // playlist/collection 里的 Track 可能省略 duration；gid 16B+name 已足够强，
+  // 再要求 duration 或 album/artist 任一，避免误伤其它消息。
+  return gid && gid.data.length === 16 && name && name.data.length > 0 &&
+    ((dur && dur.v > 1000) || albumOrArtist);
+}
+// connect-state 等来源把 has_lyrics 放在 metadata map<string,string> 里：
+// entry{1:key,2:value}，value="false"/"0"。递归时一并翻 true。
+function flipMetadataEntry(fields) {
+  const k = fields.find(f => f.no === 1 && f.wt === 2);
+  const v = fields.find(f => f.no === 2 && f.wt === 2);
+  if (!k || !v || fields.length > 3) return null;
+  const key = dec(k.data), val = dec(v.data);
+  if (!/^(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)$/.test(key)) return null;
+  if (val !== 'false' && val !== '0') return null;
+  const out = [];
+  fields.forEach(f => out.push(...(f === v ? fieldString(2, 'true') : f.raw)));
+  return out;
+}
+// JSON 形态（searchview/pathfinder 等）：含转义 JSON 与 0 值变体一并翻
+function flipJsonLyrics(txt) {
+  return txt
+    .replace(/"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)"(\s*:\s*)false/g, '"$1"$2true')
+    .replace(/"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)"(\s*:\s*)"false"/g, '"$1"$2"true"')
+    .replace(/"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)"(\s*:\s*)0(?=[,}\]])/g, '"$1"$21')
+    .replace(/\\"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)\\"(\s*:\s*)false/g, '\\"$1\\"$2true')
+    .replace(/\\"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)\\"(\s*:\s*)\\"false\\"/g, '\\"$1\\"$2\\"true\\"');
 }
 function forceHasLyrics(bytes, depth) {
   if (depth > 8 || bytes.length > 2000000) return null;
   let fields;
   try { fields = parseFields(bytes); } catch (e) { return null; }
   if (!fields.length) return null;
+  const meta = flipMetadataEntry(fields);
+  if (meta) return meta;
   if (isTrackLike(fields)) {
     const out = [];
     let done18 = false;
@@ -401,7 +429,13 @@ function rewriteExtMetaResponse(bytes) {
     let grp;
     try { grp = parseFields(g.data); } catch (e) { out.push(...g.raw); return; }
     const kindF = grp.find(x => x.no === 2 && x.wt === 0);
-    if (!kindF || kindF.v !== 10) { out.push(...g.raw); return; }
+    if (!kindF || kindF.v !== 10) {
+      // 非 TRACK_V4 组也可能带 Track/metadata，一并翻 has_lyrics，不放过任何来源
+      const fixedGrp = forceHasLyrics(g.data, 0);
+      if (fixedGrp) { out.push(...fieldBytes(2, fixedGrp)); changed = true; }
+      else out.push(...g.raw);
+      return;
+    }
     const grpOut = [];
     grp.forEach(x => {
       if (x.no !== 3 || x.wt !== 2) { grpOut.push(...x.raw); return; }
@@ -584,24 +618,25 @@ try {
   } else if (/extended-metadata|\/metadata\/4\/|playlist\/v2\/|connect-state\/v1\/|collection\/v2\/|searchview\/v\d+\/|casita\/v\d+\//.test($request.url)) {
     const b0 = $response.body;
     const bytes0 = b0 instanceof Uint8Array ? b0 : new Uint8Array(b0 || []);
-    // JSON 形态直接改 has_lyrics / hasLyrics（含字符串 "false" 与 lyrics_available 变体）
+    // 所有来源一并翻 has_lyrics：playlist/collection/connect-state/ext-meta/searchview/casita。
+    // 先判形态：JSON 才走文本翻转；protobuf（含 connect-state metadata map 里
+    // 的 "has_lyrics" 字符串）走递归翻字段，避免文本往返损坏二进制。
     const txt0 = dec(bytes0);
-    if (/has_lyrics|hasLyrics|lyrics_available|lyricsAvailable/.test(txt0)) {
-      const flipped = txt0
-        .replace(/"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)"\s*:\s*false/g, '"$1":true')
-        .replace(/"(has_lyrics|hasLyrics|lyrics_available|lyricsAvailable)"\s*:\s*"false"/g, '"$1":"true"');
-      // searchview 是点播前最后阶段：翻 has_lyrics 的同时预取前几首写缓存再放行
-      if (/searchview\/v\d+\//.test($request.url)) prefetchTracks(trackIdsFromText(txt0), () => $done({ body: flipped }));
-      else $done({ body: flipped });
-    } else if (/searchview\/v\d+\//.test($request.url)) {
-      prefetchTracks(trackIdsFromText(txt0), () => $done({}));
-    } else if (/extended-metadata/.test($request.url)) {
-      const fixedExt = rewriteExtMetaResponse(bytes0);
-      const fixed = fixedExt || forceHasLyrics(bytes0, 0);
-      $done(fixed ? { body: new Uint8Array(fixed) } : {});
+    const isJson = /^\s*[\[{]/.test(txt0);
+    // 点播前来源（搜索/歌单/收藏）翻标记同时预取歌词写缓存；connect-state 高频轮询不阻塞
+    const prefetchSrc = /searchview\/v\d+\/|playlist\/v2\/|collection\/v2\//.test($request.url);
+    if (isJson) {
+      const flipped = flipJsonLyrics(txt0);
+      const doneJson = () => $done(flipped !== txt0 ? { body: flipped } : {});
+      if (prefetchSrc) prefetchTracks(trackIdsFromText(txt0), doneJson);
+      else doneJson();
     } else {
-      const fixed = forceHasLyrics(bytes0, 0);
-      $done(fixed ? { body: new Uint8Array(fixed) } : {});
+      let fixed = null;
+      if (/extended-metadata/.test($request.url)) fixed = rewriteExtMetaResponse(bytes0);
+      if (!fixed) fixed = forceHasLyrics(bytes0, 0);
+      const donePb = () => $done(fixed ? { body: new Uint8Array(fixed) } : {});
+      if (prefetchSrc) prefetchTracks(trackIdsFromText(txt0), donePb);
+      else donePb();
     }
   } else {
   const body = $response.body;
