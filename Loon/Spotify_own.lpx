@@ -17,5 +17,7 @@ http-response ^https?:\/\/(.+-spclient|spclient\.wg)\.spotify\.com(:443)?\/color
 
 http-response ^https?:\/\/(.+-spclient|spclient\.wg)\.spotify\.com(:443)?\/(extended-metadata\/v0\/extended-metadata|metadata\/4\/track\/) script-path=https://raw.githubusercontent.com/Onzeshiyi/shishiyi/main/Loon/Spotify_own.js,requires-body=true,binary-body-mode=true,timeout=10,tag=Spotify自写hasLyrics
 
+http-response ^https?:\/\/(.+-spclient|spclient\.wg)\.spotify\.com(:443)?\/scrollsita\/v\d+\/scroll\/ script-path=https://raw.githubusercontent.com/Onzeshiyi/shishiyi/main/Loon/Spotify_own.js,requires-body=true,binary-body-mode=true,timeout=10,tag=Spotify自写scroll广告
+
 [Mitm]
 hostname = spclient.wg.spotify.com, *spclient.spotify.com, api.spotify.com

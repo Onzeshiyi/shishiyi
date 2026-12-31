@@ -336,7 +336,27 @@ function handleNoLyrics() {
 }
 
 try {
-  if (/extended-metadata|\/metadata\/4\//.test($request.url)) {
+  if (/scrollsita\/v\d+\/scroll\//.test($request.url)) {
+    // 播放页下方卡片列表：广告条目带 aet 追踪链接/npv-scroll 标记，整条删掉，其余卡片保留
+    const b1 = $response.body;
+    const bytes1 = b1 instanceof Uint8Array ? b1 : new Uint8Array(b1 || []);
+    const top1 = parseFields(bytes1);
+    let changed = false;
+    const out1 = [];
+    top1.forEach(f => {
+      if (f.no === 1 && f.wt === 2) {
+        const entries = parseFields(f.data);
+        const kept = [];
+        entries.forEach(e => {
+          const txt = e.wt === 2 ? dec(e.data) : '';
+          if (txt.indexOf('aet.spotify.com') >= 0 || txt.indexOf('npv-scroll') >= 0) { changed = true; return; }
+          kept.push(...e.raw);
+        });
+        out1.push(...fieldBytes(1, kept));
+      } else out1.push(...f.raw);
+    });
+    $done(changed ? { body: new Uint8Array(out1) } : {});
+  } else if (/extended-metadata|\/metadata\/4\//.test($request.url)) {
     const b0 = $response.body;
     const bytes0 = b0 instanceof Uint8Array ? b0 : new Uint8Array(b0 || []);
     // JSON 形态直接改 has_lyrics
