@@ -1,0 +1,19 @@
+#!name = Spotify 自写（去广告+双语歌词+无歌词注入）
+#!desc = 自己写的：拦广告接口；英文歌词用微软 Edge 免费翻译注入中文双语；Spotify 没歌词的歌从网易云/LRCLIB 找歌词注入。随机/上一首/Very High 是服务端权限，插件改不了。配置改写仍靠 Spotify(>=iOS15)，启用后重登一次生效。
+#!author = Muse
+#!loon_version = 3.5.1(983)
+
+[Rule]
+DOMAIN,aet.spotify.com,REJECT
+AND,((DOMAIN-SUFFIX,spotify.com),(PROTOCOL,QUIC)),REJECT
+
+[Rewrite]
+^https:\/\/(spclient\.wg\.spotify\.com|.*-spclient\.spotify\.com(:443)?)\/(bootstrap\/v1\/bootstrap|user-customization-service\/v1\/customize|remote-config-resolver\/v\d+\/configuration|nebula\/v\d+\/configuration\/attributes) header-del if-none-match
+^https:\/\/(?:spclient\.wg|[\w-]+-spclient)\.spotify\.com(?::443)?\/(?:ads\/|ad-logic\/|[^?#]*\/ad-on-app-open|premium-marketing\/upsellOffer) reject
+^https:\/\/(spclient\.wg|.*-spclient)\.spotify\.com(:443)?\/pendragon reject-dict
+
+[Script]
+http-response ^https?:\/\/(.+-spclient|spclient\.wg)\.spotify\.com(:443)?\/color-lyrics\/v2\/track\/\w+ script-path=https://fastly.jsdelivr.net/gh/Onzeshiyi/shishiyi@main/Loon/Spotify_own.js,requires-body=true,binary-body-mode=true,timeout=30,tag=Spotify自写歌词
+
+[Mitm]
+hostname = spclient.wg.spotify.com, *spclient.spotify.com, api.spotify.com
