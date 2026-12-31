@@ -1,5 +1,5 @@
 // Spotify 自写插件脚本：歌词翻译（双语 alternatives）+ 无歌词外部注入
-// 翻译：微软 Edge 免费接口（免 Key，已验证）；外部歌词：网易云（含翻译）→ LRCLIB
+// 翻译：微软 Edge 免费接口（免 Key，已验证）；外部歌词：网易云（含翻译）→ QQ音乐 → 酷狗 → LRCLIB
 // 协议结构（公开格式）：ColorLyricsResponse{1:lyrics,2:colors}
 //   LyricsResponse{1:syncType,2:lines[],3:provider,5:providerDisplayName,9:alternatives[],10:language}
 //   LyricsLine{1:startTimeMs,2:words}  Alternative{1:language,2:lines[]}
@@ -117,10 +117,52 @@ function parseLrc(lrc) {
   return out.sort((a, b) => a.t - b.t);
 }
 
-// ---------- 外部歌词 ----------
-function fetchExternal(name, artist, durationMs, cb) {
+// ---------- 外部歌词（网易云 → QQ → 酷狗 → LRCLIB） ----------
+const norm = s => (s || '').toLowerCase().replace(/[\s\-_·・.,，。'"“”‘’()（）\[\]【】]/g, '');
+function matchScore(title, artist, durMs, cTitle, cArtist, cDurMs) {
+  let score = 0;
+  const t = norm(title), ct = norm(cTitle), a = norm(artist), ca = norm(cArtist);
+  if (ct === t) score += 50; else if (ct && (ct.indexOf(t) >= 0 || t.indexOf(ct) >= 0)) score += 30;
+  if (ca && a && (ca.indexOf(a) >= 0 || a.indexOf(ca) >= 0)) score += 30;
+  if (durMs && cDurMs) { const d = Math.abs(durMs - cDurMs); score += d < 3000 ? 20 : d < 8000 ? 10 : d > 30000 ? -30 : 0; }
+  return score;
+}
+function pickBest(list, title, artist, durMs, get) {
+  let best = null, bestScore = 39; // 至少歌名对上
+  list.forEach(item => { const g = get(item); const sc = matchScore(title, artist, durMs, g.title, g.artist, g.durMs); if (sc > bestScore) { bestScore = sc; best = item; } });
+  return best;
+}
+function b64decodeUtf8(b64) {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const bytes = []; let buf = 0, bits = 0;
+  (b64 || '').replace(/[^A-Za-z0-9+/=]/g, '').split('').forEach(c => {
+    if (c === '=') return;
+    buf = (buf << 6) | chars.indexOf(c); bits += 6;
+    if (bits >= 8) { bits -= 8; bytes.push((buf >> bits) & 0xff); }
+  });
+  return dec(bytes);
+}
+function maybeLrc(text) {
+  if (!text) return [];
+  const lines = parseLrc(text);
+  return lines.length ? lines : parseLrc(b64decodeUtf8(text));
+}
+function finishExternal(lines, transLines, provider, cb) {
+  if (!lines || !lines.length) return false;
+  if (transLines && transLines.length) {
+    const map = {}; transLines.forEach(l => map[l.t] = l.w);
+    if (lines.some(l => map[l.t])) { cb(lines, lines.map(l => map[l.t] || ''), provider); return true; }
+  }
+  const cjk = lines.map(l => l.w).join('').match(/[\u4e00-\u9fff]/g) || [];
+  if (cjk.length > lines.map(l => l.w).join('').length / 3) { cb(lines, null, provider); return true; }
+  translate(lines.map(l => l.w), tr => cb(lines, tr, provider));
+  return true;
+}
+
+function fetchExternal(name, artist, durationMs, cb) { fetchNetease(name, artist, durationMs, cb); }
+function fetchNetease(name, artist, durationMs, cb) {
+  const next = () => fetchQQ(name, artist, durationMs, cb);
   const q = encodeURIComponent(name + ' ' + artist);
-  // 网易云：搜索 + 歌词（常带 tlyric 翻译）
   $httpClient.get({
     url: 'https://music.163.com/api/search/get?s=' + q + '&type=1&limit=5',
     headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com' }
@@ -128,9 +170,11 @@ function fetchExternal(name, artist, durationMs, cb) {
     let song = null;
     try {
       const songs = JSON.parse(data).result.songs || [];
-      song = songs.find(s => Math.abs((s.duration || 0) - durationMs) < 8000) || songs[0];
+      song = pickBest(songs, name, artist, durationMs, s => ({
+        title: s.name, artist: (s.artists || []).map(a => a.name).join(' '), durMs: s.duration || 0
+      }));
     } catch (e) {}
-    if (!song) return fetchLrclib(name, artist, durationMs, cb);
+    if (!song) return next();
     $httpClient.get({
       url: 'https://music.163.com/api/song/lyric?id=' + song.id + '&lv=1&kv=1&tv=-1',
       headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com' }
@@ -138,14 +182,75 @@ function fetchExternal(name, artist, durationMs, cb) {
       try {
         const j = JSON.parse(d2);
         const lines = parseLrc(j.lrc && j.lrc.lyric);
-        if (!lines.length) return fetchLrclib(name, artist, durationMs, cb);
-        const tlines = parseLrc(j.tlyric && j.tlyric.lyric);
-        if (tlines.length) {
-          const map = {}; tlines.forEach(l => map[l.t] = l.w);
-          return cb(lines, lines.map(l => map[l.t] || ''), '网易云音乐');
-        }
-        return translate(lines.map(l => l.w), tr => cb(lines, tr, '网易云音乐'));
-      } catch (e) { fetchLrclib(name, artist, durationMs, cb); }
+        if (!finishExternal(lines, parseLrc(j.tlyric && j.tlyric.lyric), '网易云音乐', cb)) next();
+      } catch (e) { next(); }
+    });
+  });
+}
+function fetchQQ(name, artist, durationMs, cb) {
+  const next = () => fetchKugou(name, artist, durationMs, cb);
+  const q = encodeURIComponent(name + ' ' + artist);
+  const headers = { 'User-Agent': 'Mozilla/5.0', Referer: 'https://y.qq.com/portal/player.html' };
+  $httpClient.get({
+    url: 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&platform=yqq&new_json=1&p=1&n=5&w=' + q,
+    headers
+  }, (err, resp, data) => {
+    let song = null;
+    try {
+      const list = JSON.parse(data).data.song.list || [];
+      song = pickBest(list, name, artist, durationMs, s => ({
+        title: s.name || s.title, artist: (s.singer || []).map(a => a.name).join(' '), durMs: (s.interval || 0) * 1000
+      }));
+    } catch (e) {}
+    if (!song || !song.mid) return next();
+    $httpClient.get({
+      url: 'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=' + song.mid + '&format=json&nobase64=1',
+      headers
+    }, (e2, r2, d2) => {
+      try {
+        const j = JSON.parse(d2);
+        if (!finishExternal(maybeLrc(j.lyric), maybeLrc(j.trans), 'QQ音乐', cb)) next();
+      } catch (e) { next(); }
+    });
+  });
+}
+function fetchKugou(name, artist, durationMs, cb) {
+  const next = () => fetchLrclib(name, artist, durationMs, cb);
+  const q = encodeURIComponent(name + ' ' + artist);
+  const headers = { 'User-Agent': 'Mozilla/5.0' };
+  $httpClient.get({
+    url: 'https://songsearch.kugou.com/song_search_v2?keyword=' + q + '&page=1&pagesize=5&platform=WebFilter',
+    headers
+  }, (err, resp, data) => {
+    let song = null;
+    try {
+      const list = JSON.parse(data).data.lists || [];
+      song = pickBest(list, name, artist, durationMs, s => ({
+        title: (s.SongName || '').replace(/<[^>]+>/g, ''), artist: (s.SingerName || '').replace(/<[^>]+>/g, ''), durMs: (s.Duration || 0) * 1000
+      }));
+    } catch (e) {}
+    if (!song || !song.FileHash) return next();
+    $httpClient.get({
+      url: 'https://krcs.kugou.com/search?ver=1&man=no&client=pc&keyword=' + q +
+        '&duration=' + (durationMs || (song.Duration || 0) * 1000) + '&hash=' + song.FileHash +
+        '&album_audio_id=' + (song.AlbumID || song.album_audio_id || ''),
+      headers
+    }, (e2, r2, d2) => {
+      let cand = null;
+      try {
+        const cands = JSON.parse(d2).candidates || [];
+        cand = cands.sort((a, b) => Math.abs((a.duration || 0) - durationMs) - Math.abs((b.duration || 0) - durationMs))[0];
+      } catch (e) {}
+      if (!cand || !cand.id || !cand.accesskey) return next();
+      $httpClient.get({
+        url: 'https://lyrics.kugou.com/download?ver=1&client=pc&id=' + cand.id + '&accesskey=' + cand.accesskey + '&fmt=lrc&charset=utf8',
+        headers
+      }, (e3, r3, d3) => {
+        try {
+          const j = JSON.parse(d3);
+          if (!finishExternal(maybeLrc(j.content), null, '酷狗音乐', cb)) next();
+        } catch (e) { next(); }
+      });
     });
   });
 }
@@ -162,12 +267,10 @@ function fetchLrclib(name, artist, durationMs, cb) {
       if (!hit) return cb(null);
       const lines = hit.syncedLyrics ? parseLrc(hit.syncedLyrics)
         : hit.plainLyrics.split('\n').map(w => ({ t: 0, w: w.trim() }));
-      if (!lines.length) return cb(null);
-      translate(lines.map(l => l.w), tr => cb(lines, tr, 'LRCLIB'));
+      if (!finishExternal(lines, null, 'LRCLIB', cb)) cb(null);
     } catch (e) { cb(null); }
   });
 }
-
 
 // ---------- has_lyrics 强制开启（无歌词歌也显示歌词卡片）----------
 // Track protobuf: 1:gid(16B) 2:name 3:album 4:artist 7:duration 18:has_lyrics
