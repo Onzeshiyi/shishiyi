@@ -4,14 +4,15 @@
 
 [Rule]
 DOMAIN-SUFFIX,imgcps.jd.com,REJECT
+DOMAIN-KEYWORD,imgcps,REJECT
 DOMAIN-SUFFIX,kepler.jd.com,REJECT
 DOMAIN-SUFFIX,adx.jd.com,REJECT
 
 [Rewrite]
 response if ${url} ~= /^https:\/\/api\.m\.jd\.com\/client\.action/i then response.json.jq("walk(if type==\"object\" then with_entries(select(.key | test(\"splash|startimage|openscreen|bootad|advert|kepler|adx\"; \"i\") | not)) else . end)")
 
-request if ${url} ~= /^https:\/\/(m|m7)\.360buyimg\.com\/mobilecms\/s1125x2436_/i then reject(404)
-request if ${url} ~= /^https:\/\/storage\.360buyimg\.com\/material-video\//i then reject(404)
+request if ${url} ~= /^https:\/\/m\d*\.360buyimg\.com\/mobilecms\/s(1125x2436|1242x2688|1170x2532|1179x2556|1284x2778|1290x2796|1320x2868)_/i then reject(404)
+request if ${url} ~= /^https:\/\/storage\d*\.360buyimg\.com\/material-video\//i then reject(404)
 
 [MitM]
-hostname = api.m.jd.com, m.360buyimg.com, m7.360buyimg.com, storage.360buyimg.com
+hostname = api.m.jd.com, m.360buyimg.com, m1.360buyimg.com, m2.360buyimg.com, m3.360buyimg.com, m5.360buyimg.com, m7.360buyimg.com, m10.360buyimg.com, m11.360buyimg.com, m12.360buyimg.com, m15.360buyimg.com, m20.360buyimg.com, storage.360buyimg.com, storage1.360buyimg.com, storage2.360buyimg.com, storage3.360buyimg.com, storage11.360buyimg.com
