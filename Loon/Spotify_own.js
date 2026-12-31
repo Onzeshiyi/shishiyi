@@ -66,7 +66,7 @@ function translate(texts, cb) {
     while (running < 4 && next < chunks.length) {
       const ci = next++; running++;
       const attempt = retry => $httpClient.post({
-        url: 'https://edge.microsoft.com/translate/translatetext?from=en&to=zh-Hans',
+        url: 'https://edge.microsoft.com/translate/translatetext?to=zh-Hans',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(chunks[ci])
       }, (err, resp, data) => {
@@ -87,15 +87,17 @@ function buildResponse(lines, translated, providerName) {
   // lines: [{t:ms, w:words}]
   let lyrics = [];
   lyrics.push(...fieldVarint(1, lines.some(l => l.t > 0) ? 1 : 0));
-  lines.forEach(l => {
+  lines.forEach((l, i) => {
     let line = [...fieldVarint(1, l.t)];
-    if (l.w) line.push(...fieldString(2, l.w));
+    const tr = translated && translated[i];
+    const w = (tr && tr !== l.w) ? (l.w + '\n' + tr) : l.w;
+    if (w) line.push(...fieldString(2, w));
     lyrics.push(...fieldBytes(2, line));
   });
   lyrics.push(...fieldString(3, 'external'));
   lyrics.push(...fieldString(5, providerName || '外部歌词'));
   if (translated && translated.some((t, i) => t && t !== lines[i].w)) {
-    let alt = [...fieldString(1, 'zh')];
+    let alt = [...fieldString(1, 'zh-Hans')];
     translated.forEach(t => alt.push(...fieldString(2, t || '')));
     lyrics.push(...fieldBytes(9, alt));
   }
@@ -217,10 +219,27 @@ try {
         const inject = (translated, ok) => {
           // 翻译失败时原文会被当中文注入并缓存，这首歌以后永远没中文；失败就原样放行、不缓存
           if (!ok || !translated.some((t, i) => t && t !== words[i])) return $done({});
-          let alt = [...fieldString(1, 'zh')];
+          let alt = [...fieldString(1, 'zh-Hans')];
           translated.forEach(t => alt.push(...fieldString(2, t || '')));
           const newLyrics = [];
-          lf.forEach(f => { if (f.no !== 9) newLyrics.push(...f.raw); });
+          let li = 0;
+          lf.forEach(f => {
+            if (f.no === 9) return;
+            if (f.no === 2 && f.wt === 2) {
+              const parts = parseFields(f.data);
+              const wField = parts.find(x => x.no === 2 && x.wt === 2);
+              const orig = wField ? dec(wField.data) : '';
+              const tr = translated[li++];
+              if (tr && tr !== orig && orig.indexOf(tr) < 0) {
+                const nl = [];
+                parts.forEach(x => nl.push(...(x === wField ? fieldString(2, orig + '\n' + tr) : x.raw)));
+                if (!wField) nl.push(...fieldString(2, tr));
+                newLyrics.push(...fieldBytes(2, nl));
+                return;
+              }
+            }
+            newLyrics.push(...f.raw);
+          });
           newLyrics.push(...fieldBytes(9, alt));
           const out = [];
           top.forEach(f => out.push(...(f === lyricsField ? fieldBytes(1, newLyrics) : f.raw)));
