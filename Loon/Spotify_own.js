@@ -101,7 +101,9 @@ function buildResponse(lines, translated, providerName) {
     translated.forEach(t => alt.push(...fieldString(2, t || '')));
     lyrics.push(...fieldBytes(9, alt));
   }
-  lyrics.push(...fieldString(10, 'en'));
+  const allText = lines.map(l => l.w).join('');
+  const cjkCount = (allText.match(/[\u4e00-\u9fff]/g) || []).length;
+  lyrics.push(...fieldString(10, cjkCount > allText.length / 3 ? 'zh-Hans' : 'en'));
   const colors = [...fieldVarint(1, -16777216), ...fieldVarint(2, -1), ...fieldVarint(3, -1)];
   return new Uint8Array([...fieldBytes(1, lyrics), ...fieldBytes(2, colors)]);
 }
@@ -148,7 +150,11 @@ function maybeLrc(text) {
   return lines.length ? lines : parseLrc(b64decodeUtf8(text));
 }
 function finishExternal(lines, transLines, provider, cb) {
-  if (!lines || !lines.length) return false;
+  // 证据 2026-12-31：QQ 歌词响应仅 1157B 就被当成功、链路不再兜底，注入后无歌词卡。
+  // 要求足够行数与文本量，短/空/纯署名歌词继续落下一家（酷狗/LRCLIB）。
+  const useful = (lines || []).filter(l => l.w && l.w.trim());
+  if (useful.length < 8 || useful.map(l => l.w).join('').length < 80) return false;
+  lines = useful;
   if (transLines && transLines.length) {
     const map = {}; transLines.forEach(l => map[l.t] = l.w);
     if (lines.some(l => map[l.t])) { cb(lines, lines.map(l => map[l.t] || ''), provider); return true; }
@@ -415,12 +421,12 @@ function handleNoLyrics() {
     if (!name) return $done({});
     fetchExternal(name, artist, dur, (lines, translated, provider) => {
       if (!lines) return $done({});
+      // Loon http-response 改状态/头/体是顶层 {status,headers,body}；
+      // {response:{...}} 是 http-request 的假响应格式，用在这里 404 不会变成 200（2026-12-31 实证）。
       $done({
-        response: {
-          status: 200,
-          headers: { 'Content-Type': 'application/vnd.google.protobuf' },
-          body: buildResponse(lines, translated, provider)
-        }
+        status: 200,
+        headers: { 'Content-Type': 'application/vnd.google.protobuf' },
+        body: buildResponse(lines, translated, provider)
       });
     });
   });
