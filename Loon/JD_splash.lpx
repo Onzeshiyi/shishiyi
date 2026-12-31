@@ -10,5 +10,8 @@ DOMAIN-SUFFIX,adx.jd.com,REJECT
 [Rewrite]
 response if ${url} ~= /^https:\/\/api\.m\.jd\.com\/client\.action/i then response.json.jq("walk(if type==\"object\" then with_entries(select(.key | test(\"splash|startimage|openscreen|bootad|advert|kepler|adx\"; \"i\") | not)) else . end)")
 
+request if ${url} ~= /^https:\/\/(m|m7)\.360buyimg\.com\/mobilecms\/s1125x2436_/i then reject(404)
+request if ${url} ~= /^https:\/\/storage\.360buyimg\.com\/material-video\//i then reject(404)
+
 [MitM]
-hostname = api.m.jd.com
+hostname = api.m.jd.com, m.360buyimg.com, m7.360buyimg.com, storage.360buyimg.com
