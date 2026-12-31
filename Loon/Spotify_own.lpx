@@ -4,6 +4,7 @@
 #!loon_version = 3.5.1(983)
 
 [Rule]
+DOMAIN,c.y.qq.com,DIRECT
 DOMAIN,aet.spotify.com,REJECT
 AND,((DOMAIN-SUFFIX,spotify.com),(PROTOCOL,QUIC)),REJECT
 

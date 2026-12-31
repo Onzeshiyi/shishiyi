@@ -85,7 +85,7 @@ function translate(texts, cb) {
 }
 
 // ---------- 构造双语响应 ----------
-function buildResponse(lines, translated, providerName) {
+function buildResponse(lines, translated, providerName, coverColor) {
   // lines: [{t:ms, w:words}]
   let lyrics = [];
   lyrics.push(...fieldVarint(1, lines.some(l => l.t > 0) ? 1 : 0));
@@ -119,7 +119,25 @@ function buildResponse(lines, translated, providerName) {
     const w = (tr && tr !== l.w) ? (l.w + '\n' + tr) : l.w;
     lyrics.push(...fieldBytes(17, [...fieldVarint(1, l.t), ...fieldString(2, w)]));
   });
-  const colors = [...fieldVarint(1, -10455396), ...fieldVarint(2, -16777216), ...fieldVarint(3, -1)];
+  // 背景色按专辑封面主色（shi 2026-12-31：卡片蓝灰与播放页酒红不搭）。
+  // coverColor=[r,g,b] 封面平均色，压暗+提饱和贴近播放页背景；文字/高亮按亮度选黑白保对比。
+  let bg = -10455396, fg = -16777216, hi = -1;
+  if (coverColor && coverColor.length === 3) {
+    let [r, g, b] = coverColor;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), avg = (r + g + b) / 3;
+    const sat = 1.45;
+    r = avg + (r - avg) * sat; g = avg + (g - avg) * sat; b = avg + (b - avg) * sat;
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const target = 105; // 播放页背景为压暗主色，卡片取中暗调
+    const k = lum > 0 ? Math.min(1.15, target / lum) : 1;
+    r = Math.max(0, Math.min(255, Math.round(r * k)));
+    g = Math.max(0, Math.min(255, Math.round(g * k)));
+    b = Math.max(0, Math.min(255, Math.round(b * k)));
+    bg = (0xff000000 | (r << 16) | (g << 8) | b) | 0;
+    // 文字/高亮对齐原生形态（抓包381：红棕底/黑字/白高亮），背景压到中暗调保黑字可读
+    fg = -16777216; hi = -1;
+  }
+  const colors = [...fieldVarint(1, bg), ...fieldVarint(2, fg), ...fieldVarint(3, hi)];
   return new Uint8Array([...fieldBytes(1, lyrics), ...fieldBytes(2, colors)]);
 }
 
@@ -190,7 +208,11 @@ function finishExternal(lines, transLines, provider, cb) {
 function fetchExternal(name, artist, durationMs, cb) {
   // 并行竞速四家，首个严格命中胜出，压低注入耗时赶在卡片区定型前
   let done=false, pending=4;
-  const wrap=(lines,tr,prov)=>{ if(done) return; if(lines){done=true;cb(lines,tr,prov);} else if(--pending===0) cb(null); };
+  // 证据 2026-12-31 抓包396：QQ 搜索恒 5.1s 超时，其余三家无严格命中时
+  // 注入被拖到 5.8-6.0s，卡片等一会/切歌返回才出。竞速加 2.8s 截止：
+  // 到点未命中先放行（transient，不写负缓存），迟到命中仍回调写缓存。
+  const wrap=(lines,tr,prov)=>{ if(done){ if(lines) cb(lines,tr,prov,true); return; } if(lines){done=true;cb(lines,tr,prov);} else if(--pending===0){done=true;cb(null);} };
+  setTimeout(()=>{ if(!done){done=true;cb(null,null,null,true);} },2800);
   fetchNetease(name,artist,durationMs,wrap); fetchQQ(name,artist,durationMs,wrap);
   fetchKugou(name,artist,durationMs,wrap); fetchLrclib(name,artist,durationMs,wrap);
 }
@@ -227,7 +249,7 @@ function fetchQQ(name, artist, durationMs, cb) {
   const headers = { 'User-Agent': 'Mozilla/5.0', Referer: 'https://y.qq.com/portal/player.html' };
   $httpClient.get({
     url: 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&platform=yqq&new_json=1&p=1&n=5&w=' + q,
-    headers
+    timeout: 2000, headers
   }, (err, resp, data) => {
     let song = null;
     try {
@@ -239,7 +261,7 @@ function fetchQQ(name, artist, durationMs, cb) {
     if (!song || !song.mid) return next();
     $httpClient.get({
       url: 'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=' + song.mid + '&format=json&nobase64=1',
-      headers
+      timeout: 2000, headers
     }, (e2, r2, d2) => {
       try {
         const j = JSON.parse(d2);
@@ -488,12 +510,106 @@ function extCacheFresh(id) {
     return !!(j.none && Date.now() - j.none < 3600000);
   } catch (e) { return false; }
 }
+
+// 封面主色：取 64px 小图，纯 JS 解 JPEG 的 DC 系数求平均色（不引解码库）。
+// baseline JPEG：解析 DQT/DHT/SOF/SOS，熵解码只取每块 DC，AC 系数跳过。
+function jpegAvgColor(bytes) {
+  try {
+    const d = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+    if (d[0] !== 0xff || d[1] !== 0xd8) return null;
+    const quant = {}, huff = {};
+    let comps = [], restart = 0, i = 2, scan = -1;
+    while (i < d.length - 1) {
+      if (d[i] !== 0xff) { i++; continue; }
+      const m = d[i + 1];
+      if (m === 0xd9) break;
+      if (m >= 0xd0 && m <= 0xd7) { i += 2; continue; }
+      const len = (d[i + 2] << 8) | d[i + 3];
+      const seg = d.subarray(i + 4, i + 2 + len);
+      if (m === 0xdb) { // DQT
+        let j = 0;
+        while (j < seg.length) { const id = seg[j] & 15; quant[id] = seg[j + 1]; j += 65; }
+      } else if (m === 0xc4) { // DHT
+        let j = 0;
+        while (j < seg.length) {
+          const cls = seg[j] >> 4, id = seg[j] & 15, counts = Array.from(seg.subarray(j + 1, j + 17));
+          const total = counts.reduce((a, b) => a + b, 0);
+          const syms = Array.from(seg.subarray(j + 17, j + 17 + total));
+          const map = {}; let code = 0, idx = 0;
+          counts.forEach((cnt, li) => { for (let k = 0; k < cnt; k++) { map[(li + 1) + ':' + code] = syms[idx++]; code++; } code <<= 1; });
+          huff[cls + ':' + id] = map;
+          j += 17 + total;
+        }
+      } else if (m === 0xc0 || m === 0xc1) { // SOF
+        const n = seg[5]; comps = [];
+        for (let k = 0; k < n; k++) comps.push({ id: seg[6 + k * 3], h: seg[7 + k * 3] >> 4, v: seg[7 + k * 3] & 15, tq: seg[8 + k * 3] });
+      } else if (m === 0xdd) { restart = (seg[0] << 8) | seg[1]; }
+      else if (m === 0xda) { // SOS
+        const n = seg[0];
+        for (let k = 0; k < n; k++) {
+          const c = comps.find(x => x.id === seg[1 + k * 2]);
+          if (c) { c.td = seg[2 + k * 2] >> 4; c.ta = seg[2 + k * 2] & 15; }
+        }
+        scan = i + 2 + len; break;
+      }
+      i += 2 + len;
+    }
+    if (scan < 0 || comps.length < 3) return null;
+    // 熵数据去 0xff00 转义、遇 RST 跳过
+    const ent = [];
+    for (let j = scan; j < d.length - 1; j++) {
+      if (d[j] === 0xff) {
+        if (d[j + 1] === 0x00) { ent.push(0xff); j++; }
+        else if (d[j + 1] >= 0xd0 && d[j + 1] <= 0xd7) { j++; }
+        else break;
+      } else ent.push(d[j]);
+    }
+    let bitPos = 0;
+    const getBit = () => { const byte = ent[bitPos >> 3] || 0; const bit = (byte >> (7 - (bitPos & 7))) & 1; bitPos++; return bit; };
+    const getBits = n => { let v = 0; for (let k = 0; k < n; k++) v = (v << 1) | getBit(); return v; };
+    const decode = map => { let code = 0; for (let l = 1; l <= 16; l++) { code = (code << 1) | getBit(); const s = map[l + ':' + code]; if (s !== undefined) return s; } return 0; };
+    const extend = (v, n) => n === 0 ? 0 : (v < (1 << (n - 1)) ? v - (1 << n) + 1 : v);
+    const dcPred = comps.map(() => 0), sums = comps.map(() => 0), cnts = comps.map(() => 0);
+    const maxH = Math.max(...comps.map(c => c.h)), maxV = Math.max(...comps.map(c => c.v));
+    // 64px 图 MCU 数有限，解到熵数据耗尽为止，DC 平均即全图平均
+    let guard = 0;
+    while (bitPos < ent.length * 8 - 16 && guard++ < 100000) {
+      comps.forEach((c, ci) => {
+        for (let by = 0; by < c.v; by++) for (let bx = 0; bx < c.h; bx++) {
+          const t = decode(huff['0:' + c.td]);
+          dcPred[ci] += extend(getBits(t), t);
+          sums[ci] += dcPred[ci] * (quant[c.tq] || 1) / 8 + 128;
+          cnts[ci]++;
+          let k = 1;
+          while (k < 64) {
+            const rs = decode(huff['1:' + c.ta]);
+            const run = rs >> 4, size = rs & 15;
+            if (size === 0) { if (run !== 15) break; k += 16; }
+            else { k += run; getBits(size); k++; }
+          }
+        }
+      });
+    }
+    if (!cnts[0]) return null;
+    const Y = sums[0] / cnts[0], Cb = sums[1] / cnts[1] - 128, Cr = sums[2] / cnts[2] - 128;
+    const clamp = v => Math.max(0, Math.min(255, Math.round(v)));
+    return [clamp(Y + 1.402 * Cr), clamp(Y - 0.34414 * Cb - 0.71414 * Cr), clamp(Y + 1.772 * Cb)];
+  } catch (e) { return null; }
+}
+function fetchCoverColor(coverUrl, cb) {
+  if (!coverUrl) return cb(null);
+  // 4851 尺寸码为 64px 小图（实测 1.9KB），b273 反而回 640 大图
+  const url = coverUrl.replace(/ab67616d0000[0-9a-f]{4}/i, 'ab67616d00004851');
+  $httpClient.get({ url, timeout: 2500, 'binary-mode': true }, (err, resp, data) => {
+    cb(err ? null : jpegAvgColor(data));
+  });
+}
 function fetchTrackMeta(id, cb) {
   $httpClient.get({
     url: 'https://open.spotify.com/embed/track/' + id,
     headers: { 'User-Agent': 'Mozilla/5.0' }
   }, (err, resp, data) => {
-    let name = '', artist = '', dur = 0;
+    let name = '', artist = '', dur = 0, cover = '';
     try {
       const html = data || '';
       const tm = html.match(/"title":"((?:[^"\\]|\\.)*)","artists":\[([^\]]*)\]/);
@@ -504,33 +620,55 @@ function fetchTrackMeta(id, cb) {
       }
       const dm = html.match(/"duration":(\d+)/);
       if (dm) dur = +dm[1];
+      const cm = html.match(/image-cdn[^"\\]*\/image\/(ab67616d[0-9a-f]+)/i) || html.match(/i\.scdn\.co\/image\/(ab67616d[0-9a-f]+)/i);
+      if (cm) cover = 'https://i.scdn.co/image/' + cm[1];
     } catch (e) {}
-    cb(name, artist, dur);
+    cb(name, artist, dur, cover);
   });
 }
 function prefetchTrack(id, cb) {
   if (extCacheFresh(id)) return cb();
-  fetchTrackMeta(id, (name, artist, dur) => {
+  // 抓包396 实证：同一首 embed 被并发预取 7 次（多路 ext-meta 各触发一份），
+  // 互相拖慢。用 persistentStore 时间锁去重，10 秒内只跑一份。
+  const lockKey = 'spotify-own-lock-' + id;
+  try {
+    const lock = +($persistentStore.read(lockKey) || 0);
+    if (Date.now() - lock < 10000) return cb();
+    $persistentStore.write(String(Date.now()), lockKey);
+  } catch (e) {}
+  fetchTrackMeta(id, (name, artist, dur, cover) => {
     if (!name) { try { $persistentStore.write(JSON.stringify({ none: Date.now() }), extCacheKey(id)); } catch (e) {} return cb(); }
-    fetchExternal(name, artist, dur, (lines, translated, provider) => {
+    let color = null, colorDone = false, lyricResult = null, fired = false;
+    const finish = () => {
+      if (fired || !colorDone || !lyricResult) return;
+      fired = true;
+      const [lines, translated, provider, transient] = lyricResult;
       try {
-        $persistentStore.write(lines
-          ? JSON.stringify({ l: lines.map(x => [x.t, x.w]), tr: translated || null, p: provider })
-          : JSON.stringify({ none: Date.now() }), extCacheKey(id));
+        if (lines) $persistentStore.write(JSON.stringify({ l: lines.map(x => [x.t, x.w]), tr: translated || null, p: provider, c: color }), extCacheKey(id));
+        else if (!transient) $persistentStore.write(JSON.stringify({ none: Date.now() }), extCacheKey(id));
       } catch (e) {}
       cb();
+    };
+    fetchCoverColor(cover, c => { color = c; colorDone = true; finish(); });
+    fetchExternal(name, artist, dur, (lines, translated, provider, transient) => {
+      if (fired && lines) { // 截止后迟到命中：补写缓存，下次首播即出
+        try { $persistentStore.write(JSON.stringify({ l: lines.map(x => [x.t, x.w]), tr: translated || null, p: provider, c: color }), extCacheKey(id)); } catch (e) {}
+        return;
+      }
+      lyricResult = [lines, translated, provider, transient];
+      finish();
     });
   });
 }
-// 并行预取至多 3 首未缓存曲目，全部完成或 5s 超时后放行
+// 并行预取至多 6 首未缓存曲目，全部完成或 3s 超时后放行
 function prefetchTracks(ids, cb) {
   const todo = [];
   (ids || []).forEach(id => { if (id && todo.indexOf(id) < 0 && !extCacheFresh(id)) todo.push(id); });
-  const batch = todo.slice(0, 3);
+  const batch = todo.slice(0, 6);
   if (!batch.length) return cb();
   let left = batch.length, fired = false;
   const go = () => { if (!fired) { fired = true; cb(); } };
-  setTimeout(go, 5000);
+  setTimeout(go, 3000);
   batch.forEach(id => prefetchTrack(id, () => { if (--left === 0) go(); }));
 }
 function trackIdsFromText(txt) {
@@ -667,7 +805,7 @@ function handleNoLyrics() {
     if (c) {
       const j = JSON.parse(c); if (j.l) { j.lines=j.l.map(x=>({t:x[0],w:x[1]})); j.translated=j.tr||null; j.provider=j.p; }
       if (j.lines && j.lines.length >= 8) {
-        const body0 = buildResponse(j.lines, j.translated || null, j.provider);
+        const body0 = buildResponse(j.lines, j.translated || null, j.provider, j.c || null);
         const headers0 = Object.assign({}, $response.headers || {}, {
           'Content-Type': 'application/vnd.google.protobuf',
           'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -682,14 +820,18 @@ function handleNoLyrics() {
   // 阶段预取好；没命中就直接查，至少保证单行歌词。
   // 证据：api.spotify.com/v1/tracks 用 spclient 请求头恒 404，四家歌词源根本没启动。
   // 改用公开 embed 页拿歌名/歌手/时长（免鉴权，实测含 title/artists/duration）。
-  fetchTrackMeta(trackId, (name, artist, dur) => {
+  fetchTrackMeta(trackId, (name, artist, dur, cover) => {
     if (!name) return $done({});
-    fetchExternal(name, artist, dur, (lines, translated, provider) => {
+    let color = null, colorDone = false, lyricResult = null, fired = false;
+    const finish = () => {
+      if (fired || !colorDone || !lyricResult) return;
+      fired = true;
+      const [lines, translated, provider] = lyricResult;
       if (!lines) return $done({});
       // Loon http-response 改状态/头/体是顶层 {status,headers,body}；
       // {response:{...}} 是 http-request 的假响应格式，用在这里 404 不会变成 200（2026-12-31 实证）。
-      try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider }), extKey); } catch (e) {}
-      const body = buildResponse(lines, translated, provider);
+      try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider, c: color }), extKey); } catch (e) {}
+      const body = buildResponse(lines, translated, provider, color);
       const headers = Object.assign({}, $response.headers || {}, {
         'Content-Type': 'application/vnd.google.protobuf',
         'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -698,6 +840,15 @@ function handleNoLyrics() {
       delete headers['content-length']; delete headers['Content-Encoding']; delete headers['content-encoding'];
       // 顶层与嵌套双写：不同 Loon 版本对改状态码的接受格式不一致（2026-12-31 DeepSeek/Qwen 并行分析）
       $done({ status: 200, headers, body, response: { status: 200, headers, body } });
+    };
+    fetchCoverColor(cover, c => { color = c; colorDone = true; finish(); });
+    fetchExternal(name, artist, dur, (lines, translated, provider, transient) => {
+      if (fired && lines) {
+        try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider, c: color }), extKey); } catch (e) {}
+        return;
+      }
+      lyricResult = [lines, translated, provider, transient];
+      finish();
     });
   });
 }
