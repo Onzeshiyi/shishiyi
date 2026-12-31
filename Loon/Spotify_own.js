@@ -137,11 +137,9 @@ function buildResponse(lines, translated, providerName, coverColor, officialColo
   lyrics.push(...fieldString(3, 'MusixMatch'));
   let h=0; for(let i=0;i<trackId.length;i++) h=(h*31+trackId.charCodeAt(i))%9000000; lyrics.push(...fieldString(4, String(1000000+h)));
   lyrics.push(...fieldString(5, 'Musixmatch'));
-  if (translated && translated.some((t, i) => t && t !== lines[i].w)) {
-    let alt = [...fieldString(1, 'zh-Hans')];
-    translated.forEach(t => alt.push(...fieldString(2, t || '')));
-    lyrics.push(...fieldBytes(9, alt));
-  }
+  // 翻译默认打开：中文已逐行拼在原文下（正文+preview），不再写 alternatives。
+  // alternatives/translationLanguages 会让客户端出翻译按钮+语言弹窗，
+  // 且菜单无简体中文、默认关闭（shi 2026-12-31 Kiss Me 截图），去掉即无弹窗。
   const allText = lines.map(l => l.w).join('');
   const cjkCount = (allText.match(/[\u4e00-\u9fff]/g) || []).length;
   lyrics.push(...fieldString(10, cjkCount > allText.length / 3 ? 'zh-Hans' : 'en'));
@@ -1302,28 +1300,36 @@ try {
             const recolored = rewriteNativeColors(top);
             return $done(recolored ? { body: new Uint8Array(recolored) } : {});
           }
-          let alt = [...fieldString(1, 'zh-Hans')];
-          translated.forEach(t => alt.push(...fieldString(2, t || '')));
+          // 翻译默认打开、无弹窗：中文逐行拼原文下（正文+preview 卡），
+          // 不写 alternatives，并去掉服务端 translationLanguages 语言菜单字段
+          // （重复的语言代码字符串字段，菜单无简体中文且默认关闭，Kiss Me 实证）。
+          const langCount = {};
+          lf.forEach(f => {
+            if (f.no > 10 && f.no !== 17 && f.wt === 2 && /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(dec(f.data)))
+              langCount[f.no] = (langCount[f.no] || 0) + 1;
+          });
+          const trByWord = {};
+          words.forEach((w, i) => { if (w && translated[i] && !(w in trByWord)) trByWord[w] = translated[i]; });
           const newLyrics = [];
           let li = 0;
           lf.forEach(f => {
             if (f.no === 9) return;
-            if (f.no === 2 && f.wt === 2) {
+            if (langCount[f.no] >= 2) return;
+            if ((f.no === 2 || f.no === 17) && f.wt === 2) {
               const parts = parseFields(f.data);
               const wField = parts.find(x => x.no === 2 && x.wt === 2);
               const orig = wField ? dec(wField.data) : '';
-              const tr = translated[li++];
+              const tr = f.no === 2 ? translated[li++] : trByWord[orig];
               if (tr && tr !== orig && orig.indexOf(tr) < 0) {
                 const nl = [];
                 parts.forEach(x => nl.push(...(x === wField ? fieldString(2, orig + '\n' + tr) : x.raw)));
                 if (!wField) nl.push(...fieldString(2, tr));
-                newLyrics.push(...fieldBytes(2, nl));
+                newLyrics.push(...fieldBytes(f.no, nl));
                 return;
               }
             }
             newLyrics.push(...f.raw);
           });
-          newLyrics.push(...fieldBytes(9, alt));
           // 翻译注入同时改 colors 背景为官方 backgroundBase
           const recolored = rewriteNativeColors(top);
           const baseTop = recolored ? parseFields(new Uint8Array(recolored)) : top;
