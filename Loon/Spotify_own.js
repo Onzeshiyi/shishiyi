@@ -1,7 +1,9 @@
 // Spotify 自写插件脚本：歌词翻译（双语 alternatives）+ 无歌词外部注入
 // 翻译：微软 Edge 免费接口（免 Key，已验证）；外部歌词：网易云（含翻译）→ QQ音乐 → 酷狗 → LRCLIB
 // 协议结构（公开格式）：ColorLyricsResponse{1:lyrics,2:colors}
-//   LyricsResponse{1:syncType,2:lines[],3:provider,5:providerDisplayName,9:alternatives[],10:language}
+//   LyricsResponse{1:syncType,2:lines[],3:provider,5:providerDisplayName,9:alternatives[],10:language,17:previewLines[]}
+//   previewLines 字段号 17：2026-12-31 抓包 381 自带歌词响应实证，前 5 行同 LyricsLine 结构，
+//   客户端据此渲染下方歌词预览卡；不写只有标题上方单行、没有卡片。
 //   LyricsLine{1:startTimeMs,2:words}  Alternative{1:language,2:lines[]}
 
 const trackId = ($request.url.match(/color-lyrics\/v2\/track\/(\w+)/) || [])[1] || '';
@@ -104,6 +106,15 @@ function buildResponse(lines, translated, providerName) {
   const allText = lines.map(l => l.w).join('');
   const cjkCount = (allText.match(/[\u4e00-\u9fff]/g) || []).length;
   lyrics.push(...fieldString(10, cjkCount > allText.length / 3 ? 'zh-Hans' : 'en'));
+  // 自带响应另有 8=1、14=1（抓包实证），一并写上与原生形态对齐
+  lyrics.push(...fieldVarint(8, 1));
+  lyrics.push(...fieldVarint(14, 1));
+  lines.filter(l => l.w && l.w.trim()).slice(0, 5).forEach(l => {
+    const i = lines.indexOf(l);
+    const tr = translated && translated[i];
+    const w = (tr && tr !== l.w) ? (l.w + '\n' + tr) : l.w;
+    lyrics.push(...fieldBytes(17, [...fieldVarint(1, l.t), ...fieldString(2, w)]));
+  });
   const colors = [...fieldVarint(1, -16777216), ...fieldVarint(2, -1), ...fieldVarint(3, -1)];
   return new Uint8Array([...fieldBytes(1, lyrics), ...fieldBytes(2, colors)]);
 }
