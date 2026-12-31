@@ -541,6 +541,124 @@ function trackIdsFromText(txt) {
   return ids;
 }
 
+// ---------- Premium 配置改写（nebula / remote-config / bootstrap）----------
+// 证据 2026-12-31 抓包 395：17:16 弹「每小时 6 次切歌/明天再选」免费限制。
+// nebula attributes 原样下发 catalogue=free、type=free、name=Spotify Free、
+// ads=1、on-demand=0、pick-and-shuffle=1、streaming-rules=shuffle-mode，
+// responseBodyModified=false——原配置改写插件脚本没命中 gae2-spclient 主机，
+// 配置没被改。自写接管：属性条目 {1:key, 2:{2:bool|3:int|4:string}} 逐条翻。
+// 边界：这只改客户端看到的账号属性；服务端配额（切歌次数/选歌限制的服务端
+// 校验、Very High 码率、离线下载授权）改不了，服务端仍按 free 记账时仍会限。
+const PREMIUM_ATTRS = {
+  'ads': false,
+  'catalogue': 'premium',
+  'type': 'premium',
+  'name': 'Spotify Premium',
+  'on-demand': true,
+  'pick-and-shuffle': false,
+  'shuffle': false,
+  'streaming-rules': '',
+  'social-session-free-tier': false,
+  'high-bitrate': true,
+  'offline': true,
+  'lyrics-offline': true,
+  'player-license': 'premium'
+};
+function premiumAttrValue(v) {
+  if (typeof v === 'boolean') return fieldVarint(2, v ? 1 : 0);
+  if (typeof v === 'number') return fieldVarint(3, v);
+  return fieldString(4, v);
+}
+// 属性条目形态校验：恰 2 个字段，key 可打印，value 恰 1 个字段且为 2/3/4 型
+function flipPremiumEntry(fields) {
+  if (fields.length !== 2) return null;
+  const k = fields.find(f => f.no === 1 && f.wt === 2);
+  const v = fields.find(f => f.no === 2 && f.wt === 2);
+  if (!k || !v) return null;
+  const key = dec(k.data);
+  if (!/^[\x20-\x7e]+$/.test(key)) return null;
+  let valFields;
+  try { valFields = parseFields(v.data); } catch (e) { return null; }
+  if (valFields.length !== 1 || [2, 3, 4].indexOf(valFields[0].no) < 0) return null;
+  if (key === 'financial-product' && valFields[0].no === 4) {
+    const cur = dec(valFields[0].data);
+    if (cur.indexOf('free') < 0) return null;
+    return [...k.raw, ...fieldBytes(2, fieldString(4, cur.replace(/free/g, 'premium')))];
+  }
+  if (!(key in PREMIUM_ATTRS)) return null;
+  return [...k.raw, ...fieldBytes(2, premiumAttrValue(PREMIUM_ATTRS[key]))];
+}
+function rewritePremiumAttributes(bytes, depth) {
+  if (depth > 6 || bytes.length > 4000000) return null;
+  let fields;
+  try { fields = parseFields(bytes); } catch (e) { return null; }
+  if (!fields.length) return null;
+  const entry = flipPremiumEntry(fields);
+  if (entry) return entry;
+  let changed = false;
+  const out = [];
+  fields.forEach(f => {
+    if (f.wt === 2 && f.data.length > 2) {
+      const sub = rewritePremiumAttributes(f.data, depth + 1);
+      if (sub) { changed = true; out.push(...fieldBytes(f.no, sub)); return; }
+    }
+    out.push(...f.raw);
+  });
+  return changed ? out : null;
+}
+// remote-config：组 {1:{1:scope,2:prop}, 2:{...}, 3:{1:value}}，false 编码为 field3 空消息。
+// 只关切歌/选歌配额（capping）与广告追踪开关，不动其它实验开关。
+const CAPPING_PROPS = {
+  'enable_common_capping': false,
+  'enable_pick_and_shuffle_dynamic_cap': false,
+  'enable_standalone_seek_capping': false,
+  'music_adt_enabled': false,
+  'podcast_adt_enabled': false,
+  'enable_pick_and_shuffle_common_capping': 'Disabled',
+  'enable_pns_common_capping': 'Disabled'
+};
+function rewriteRemoteConfig(bytes) {
+  let top;
+  try { top = parseFields(bytes); } catch (e) { return null; }
+  let changed = false;
+  const out = [];
+  top.forEach(f => {
+    if (f.wt !== 2) { out.push(...f.raw); return; }
+    let inner;
+    try { inner = parseFields(f.data); } catch (e) { out.push(...f.raw); return; }
+    const innerOut = [];
+    inner.forEach(g => {
+      if (g.no !== 3 || g.wt !== 2) { innerOut.push(...g.raw); return; }
+      let grp;
+      try { grp = parseFields(g.data); } catch (e) { innerOut.push(...g.raw); return; }
+      const idF = grp.find(x => x.no === 1 && x.wt === 2);
+      let prop = '';
+      if (idF) {
+        try {
+          const idFields = parseFields(idF.data);
+          const p = idFields.find(x => x.no === 2 && x.wt === 2);
+          if (p) prop = dec(p.data);
+        } catch (e) {}
+      }
+      if (!(prop in CAPPING_PROPS)) { innerOut.push(...g.raw); return; }
+      const want = CAPPING_PROPS[prop];
+      const grpOut = [];
+      let wrote = false;
+      grp.forEach(x => {
+        if (x.no >= 3 && x.no <= 5 && x.wt === 2) {
+          // 值字段号按类型分：3=bool（false 编码为空消息）、4=int、5=string，保号替换
+          grpOut.push(...fieldBytes(x.no, want === false ? [] : fieldString(1, want)));
+          wrote = true; changed = true;
+        } else grpOut.push(...x.raw);
+      });
+      if (!wrote && want !== false) { grpOut.push(...fieldBytes(5, fieldString(1, want))); changed = true; }
+      innerOut.push(...fieldBytes(3, grpOut));
+    });
+    out.push(...fieldBytes(f.no, innerOut));
+  });
+  return changed ? out : null;
+}
+
 // ---------- 主流程 ----------
 function handleNoLyrics() {
   const extKey = 'spotify-own-ext-' + trackId;
@@ -634,6 +752,13 @@ try {
       } else out1.push(...f.raw);
     });
     $done(changed ? { body: new Uint8Array(out1) } : {});
+  } else if (/nebula\/v\d+\/configuration\/attributes|remote-config-resolver\/v\d+\/configuration|bootstrap\/v1\/bootstrap|user-customization-service\/v1\/customize/.test($request.url)) {
+    const bp = $response.body;
+    const bytesP = bp instanceof Uint8Array ? bp : new Uint8Array(bp || []);
+    let fixedP = null;
+    if (/remote-config-resolver/.test($request.url)) fixedP = rewriteRemoteConfig(bytesP);
+    if (!fixedP) fixedP = rewritePremiumAttributes(bytesP, 0);
+    $done(fixedP ? { body: new Uint8Array(fixedP) } : {});
   } else if (/extended-metadata|\/metadata\/4\/|playlist\/v2\/|connect-state\/v1\/|collection\/v2\/|searchview\/v\d+\/|casita\/v\d+\//.test($request.url)) {
     const b0 = $response.body;
     const bytes0 = b0 instanceof Uint8Array ? b0 : new Uint8Array(b0 || []);
