@@ -106,6 +106,20 @@ function isCreditLine(w, idx) {
   if ((idx === undefined || idx < 15) && /\s[-–—]\s/.test(s) && s.length <= 40) return true;
   return false;
 }
+// colors{1:background,2:text,3:highlight}：原生实证 text=黑、highlight=白，
+// 当前句靠 highlight 与普通行拉开。旧改色把 text 也设成白（暗背景保对比），
+// text==highlight 全白，当前句高亮看不见（抓包411 原生200改后对比实证）。
+// 普通行用与背景同色系的暗淡色，当前句用纯亮/纯暗，形成高亮滚动。
+function lyricTextColors(r, g, b) {
+  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+  const mix = (c, target, k) => Math.round(c + (target - c) * k);
+  if (lum < 140) {
+    const fr = mix(r, 255, 0.45), fg2 = mix(g, 255, 0.45), fb = mix(b, 255, 0.45);
+    return [(0xff000000 | (fr << 16) | (fg2 << 8) | fb) | 0, -1];
+  }
+  const fr = mix(r, 0, 0.45), fg2 = mix(g, 0, 0.45), fb = mix(b, 0, 0.45);
+  return [(0xff000000 | (fr << 16) | (fg2 << 8) | fb) | 0, -16777216];
+}
 function buildResponse(lines, translated, providerName, coverColor, officialColor) {
   // lines: [{t:ms, w:words}]
   let lyrics = [];
@@ -150,13 +164,13 @@ function buildResponse(lines, translated, providerName, coverColor, officialColo
   // 改 HSL 限幅：饱和度上限 0.45 降饱和、明度压到 0.28–0.38 暗调，
   // 贴近播放页主题背景又保留色相；缓存里存的是原始主色，改变换即对旧歌生效。
   // 无封面色时用中性深灰，不再用旧蓝灰（0xff60769c，与酒红等主题明显不搭）
-  let bg = (0xff3a3a3a) | 0, fg = -1, hi = -1;
+  let bg = (0xff3a3a3a) | 0, [fg, hi] = lyricTextColors(0x3a, 0x3a, 0x3a);
   if (officialColor && officialColor.length === 3) {
     // 官方 VisualIdentityTrait 配色（ext-meta kind179）backgroundBase：
     // 与播放页背景同源同色系，严格按歌曲背景色直接用，不做任何变换。
     const [r, g, b] = officialColor.map(v => Math.max(0, Math.min(255, Math.round(v))));
     bg = (0xff000000 | (r << 16) | (g << 8) | b) | 0;
-    fg = (0.299 * r + 0.587 * g + 0.114 * b) < 140 ? -1 : -16777216; hi = -1;
+    [fg, hi] = lyricTextColors(r, g, b);
   } else if (coverColor && coverColor.length === 3) {
     let [r, g, b] = coverColor.map(v => Math.max(0, Math.min(255, v)) / 255);
     const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
@@ -185,8 +199,7 @@ function buildResponse(lines, translated, providerName, coverColor, officialColo
     g = Math.round((rgb[1] + m) * 255);
     b = Math.round((rgb[2] + m) * 255);
     bg = (0xff000000 | (r << 16) | (g << 8) | b) | 0;
-    const bgLum = 0.299 * r + 0.587 * g + 0.114 * b;
-    fg = bgLum < 110 ? -1 : -16777216; hi = -1;
+    [fg, hi] = lyricTextColors(r, g, b);
   }
   const colors = [...fieldVarint(1, bg), ...fieldVarint(2, fg), ...fieldVarint(3, hi)];
   return new Uint8Array([...fieldBytes(1, lyrics), ...fieldBytes(2, colors)]);
@@ -239,8 +252,8 @@ function rewriteNativeColors(top) {
     } else return null;
     const [r, g, b] = rgb;
     const bg = (0xff000000 | (r << 16) | (g << 8) | b) | 0;
-    const fg = (0.299 * r + 0.587 * g + 0.114 * b) < 140 ? -1 : -16777216;
-    const colors = [...fieldVarint(1, bg), ...fieldVarint(2, fg), ...fieldVarint(3, -1)];
+    const [fg, hi] = lyricTextColors(r, g, b);
+    const colors = [...fieldVarint(1, bg), ...fieldVarint(2, fg), ...fieldVarint(3, hi)];
     if (colorsField) {
       try { parseFields(colorsField.data).forEach(x => { if (x.no > 3) colors.push(...x.raw); }); } catch (e) {}
     }
