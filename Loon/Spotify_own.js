@@ -428,7 +428,7 @@ function handleNoLyrics() {
       // {response:{...}} 是 http-request 的假响应格式，用在这里 404 不会变成 200（2026-12-31 实证）。
       $done({
         status: 200,
-        headers: { 'Content-Type': 'application/vnd.google.protobuf' },
+        headers: { 'Content-Type': 'application/vnd.google.protobuf', 'Cache-Control': 'no-store' },
         body: buildResponse(lines, translated, provider)
       });
     });
