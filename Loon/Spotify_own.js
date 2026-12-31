@@ -1064,8 +1064,11 @@ function handleNoLyrics() {
           fetchCoverColor(cover, color => {
             try {
               if (color) { j.c = color; delete j.ct; } else j.ct = Date.now();
-              if (j.l) { delete j.lines; delete j.translated; delete j.provider; }
-              $persistentStore.write(JSON.stringify(j), extKey);
+              // 写回用副本删临时字段：直接删 j.lines 会让随后 respondCached
+              // 读到 undefined 抛错、注入中断（你的样子 18:55 歌词卡消失实证）
+              const copy = Object.assign({}, j);
+              delete copy.lines; delete copy.translated; delete copy.provider;
+              $persistentStore.write(JSON.stringify(copy), extKey);
             } catch (e) {}
             respondCached(color);
           });
