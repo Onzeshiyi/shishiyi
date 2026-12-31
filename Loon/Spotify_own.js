@@ -379,15 +379,18 @@ function rewriteExtMetaResponse(bytes) {
           const hdrOut = [];
           hdr.forEach(h => {
             if (h.no === 2 && h.wt === 2) {
-              const etag = dec(h.data);
-              if (etag.indexOf('-lyr1') < 0) { hdrOut.push(...fieldString(2, etag + '-lyr1')); changed = true; return; }
+              // 抓包 385 实证：固定 -lyr1 第二次与缓存 etag 相同，客户端丢弃、仍不请求 color-lyrics。
+              // 每次用唯一 etag，逼客户端当新数据写入。
+              const etag = dec(h.data).replace(/-lyr\d+$/, '');
+              hdrOut.push(...fieldString(2, etag + '-lyr' + Date.now())); changed = true; return;
             }
             hdrOut.push(...h.raw);
           });
           entOut.push(...fieldBytes(1, hdrOut));
-        } else if (y.no === 3 && y.wt === 2) {
+        } else if ((y.no === 2 || y.no === 3) && y.wt === 2) {
+          // 抓包 385 实证：entity 数据在 field 2（Track 本体），不是 field 3
           const fixed = forceHasLyrics(y.data, 0);
-          if (fixed) { entOut.push(...fieldBytes(3, fixed)); changed = true; }
+          if (fixed) { entOut.push(...fieldBytes(y.no, fixed)); changed = true; }
           else entOut.push(...y.raw);
         } else entOut.push(...y.raw);
       });
