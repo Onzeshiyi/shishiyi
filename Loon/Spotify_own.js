@@ -840,6 +840,13 @@ function fetchCoverColor(coverUrl, cb) {
   });
 }
 function fetchTrackMeta(id, cb) {
+  // 抓包407：embed 恒 0.5-3.9s 且同一首被预取/color-lyrics 重复查，
+  // 注入被拖到 5.6-8.1s、播放页建完才回、切歌返回才显示。元数据缓存复用。
+  const metaKey = 'spotify-own-meta-' + id;
+  try {
+    const mc = typeof $persistentStore !== 'undefined' && $persistentStore.read(metaKey);
+    if (mc) { const m = JSON.parse(mc); if (m && m.name) return cb(m.name, m.artist || '', m.dur || 0, m.cover || ''); }
+  } catch (e) {}
   $httpClient.get({
     url: 'https://open.spotify.com/embed/track/' + id,
     headers: { 'User-Agent': 'Mozilla/5.0' }
@@ -858,6 +865,7 @@ function fetchTrackMeta(id, cb) {
       const cm = html.match(/image-cdn[^"\\]*\/image\/(ab67616d[0-9a-f]+)/i) || html.match(/i\.scdn\.co\/image\/(ab67616d[0-9a-f]+)/i);
       if (cm) cover = 'https://i.scdn.co/image/' + cm[1];
     } catch (e) {}
+    if (name) { try { $persistentStore.write(JSON.stringify({ name, artist, dur, cover }), metaKey); } catch (e) {} }
     cb(name, artist, dur, cover);
   });
 }
@@ -871,25 +879,15 @@ function prefetchTrack(id, cb) {
     if (Date.now() - lock < 10000) return cb();
     $persistentStore.write(String(Date.now()), lockKey);
   } catch (e) {}
-  // 已缓存歌词但无颜色：只补封面色合并写回，不重查歌词、不覆盖旧缓存
+  // 补色暂停：已缓存歌词直接放行，不查 embed/封面色阻塞 ext-meta
   const cached = readExtCache(id);
-  if (cached && cached.l && cached.l.length >= 8 && !(cached.c && cached.c.length === 3)) {
-    return fetchTrackMeta(id, (name, artist, dur, cover) => {
-      fetchCoverColor(cover, color => {
-        try {
-          if (color) { cached.c = color; delete cached.ct; }
-          else cached.ct = Date.now();
-          $persistentStore.write(JSON.stringify(cached), extCacheKey(id));
-        } catch (e) {}
-        cb();
-      });
-    });
-  }
+  if (cached && cached.l && cached.l.length >= 8) return cb();
   fetchTrackMeta(id, (name, artist, dur, cover) => {
     if (!name) { try { $persistentStore.write(JSON.stringify({ none: Date.now() }), extCacheKey(id)); } catch (e) {} return cb(); }
-    let color = null, colorDone = false, lyricResult = null, fired = false;
+    let color = null, lyricResult = null, fired = false;
     const finish = () => {
-      if (fired || !colorDone || !lyricResult) return;
+      // 补色暂停：歌词就绪即写缓存放行，不等封面色（抓包407 注入慢主因之一）
+      if (fired || !lyricResult) return;
       fired = true;
       const [lines, translated, provider, transient] = lyricResult;
       try {
@@ -898,7 +896,12 @@ function prefetchTrack(id, cb) {
       } catch (e) {}
       cb();
     };
-    fetchCoverColor(cover, c => { color = c; colorDone = true; finish(); });
+    fetchCoverColor(cover, c => {
+      color = c;
+      if (fired && c) { // 迟到颜色只合并进已写缓存，不阻塞歌词
+        try { const j = readExtCache(id); if (j && j.l) { j.c = c; delete j.ct; $persistentStore.write(JSON.stringify(j), extCacheKey(id)); } } catch (e) {}
+      }
+    });
     fetchExternal(name, artist, dur, (lines, translated, provider, transient) => {
       if (fired && lines) { // 截止后迟到命中：补写缓存，下次首播即出
         try { $persistentStore.write(JSON.stringify({ l: lines.map(x => [x.t, x.w]), tr: translated || null, p: provider, c: color, ct: color ? undefined : Date.now() }), extCacheKey(id)); } catch (e) {}
@@ -1084,21 +1087,9 @@ function handleNoLyrics() {
           delete headers0['content-length']; delete headers0['Content-Encoding']; delete headers0['content-encoding'];
           $done({ status: 200, headers: headers0, body: body0, response: { status: 200, headers: headers0, body: body0 } });
         };
-        if (j.c && j.c.length === 3) return respondCached(j.c);
-        // 已缓存旧歌无颜色：当场强制补封面色再注入（不再出蓝灰卡），补到写回缓存
-        return fetchTrackMeta(trackId, (name, artist, dur, cover) => {
-          fetchCoverColor(cover, color => {
-            try {
-              if (color) { j.c = color; delete j.ct; } else j.ct = Date.now();
-              // 写回用副本删临时字段：直接删 j.lines 会让随后 respondCached
-              // 读到 undefined 抛错、注入中断（你的样子 18:55 歌词卡消失实证）
-              const copy = Object.assign({}, j);
-              delete copy.lines; delete copy.translated; delete copy.provider;
-              $persistentStore.write(JSON.stringify(copy), extKey);
-            } catch (e) {}
-            respondCached(color);
-          });
-        });
+        // 补色暂停（shi 19:18）：缓存歌词立即注入，不再当场查 embed/封面色
+        // 拖慢到播放页建完之后（抓包407 切歌才显示）。无颜色走官方色/默认色。
+        return respondCached(j.c && j.c.length === 3 ? j.c : null);
       }
     }
   } catch (e) {}
@@ -1108,9 +1099,9 @@ function handleNoLyrics() {
   // 改用公开 embed 页拿歌名/歌手/时长（免鉴权，实测含 title/artists/duration）。
   fetchTrackMeta(trackId, (name, artist, dur, cover) => {
     if (!name) return respondPlaceholder('');
-    let color = null, colorDone = false, lyricResult = null, fired = false;
+    let color = null, lyricResult = null, fired = false;
     const finish = () => {
-      if (fired || !colorDone || !lyricResult) return;
+      if (fired || !lyricResult) return;
       fired = true;
       const [lines, translated, provider] = lyricResult;
       if (!lines) return respondPlaceholder(name);
@@ -1127,7 +1118,10 @@ function handleNoLyrics() {
       // 顶层与嵌套双写：不同 Loon 版本对改状态码的接受格式不一致（2026-12-31 DeepSeek/Qwen 并行分析）
       $done({ status: 200, headers, body, response: { status: 200, headers, body } });
     };
-    fetchCoverColor(cover, c => { color = c; colorDone = true; finish(); });
+    fetchCoverColor(cover, c => {
+      color = c;
+      if (fired && c) { try { const j = JSON.parse($persistentStore.read(extKey) || 'null'); if (j && j.l) { j.c = c; delete j.ct; $persistentStore.write(JSON.stringify(j), extKey); } } catch (e) {} }
+    });
     fetchExternal(name, artist, dur, (lines, translated, provider, transient) => {
       if (fired && lines) {
         try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider, c: color, ct: color ? undefined : Date.now() }), extKey); } catch (e) {}
