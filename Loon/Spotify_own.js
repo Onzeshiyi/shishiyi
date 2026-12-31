@@ -100,7 +100,7 @@ function buildResponse(lines, translated, providerName) {
   // provider=external/无字段4、preview 前几行是署名行。客户端疑按已知 provider 决定渲染预览卡，
   // 故对齐原生形态 MusixMatch+字段4，署名保留在 lines、preview 从正文起。
   lyrics.push(...fieldString(3, 'MusixMatch'));
-  lyrics.push(...fieldString(4, '0'));
+  let h=0; for(let i=0;i<trackId.length;i++) h=(h*31+trackId.charCodeAt(i))%9000000; lyrics.push(...fieldString(4, String(1000000+h)));
   lyrics.push(...fieldString(5, 'Musixmatch'));
   if (translated && translated.some((t, i) => t && t !== lines[i].w)) {
     let alt = [...fieldString(1, 'zh-Hans')];
@@ -119,7 +119,7 @@ function buildResponse(lines, translated, providerName) {
     const w = (tr && tr !== l.w) ? (l.w + '\n' + tr) : l.w;
     lyrics.push(...fieldBytes(17, [...fieldVarint(1, l.t), ...fieldString(2, w)]));
   });
-  const colors = [...fieldVarint(1, -16777216), ...fieldVarint(2, -1), ...fieldVarint(3, -1)];
+  const colors = [...fieldVarint(1, -10455396), ...fieldVarint(2, -16777216), ...fieldVarint(3, -1)];
   return new Uint8Array([...fieldBytes(1, lyrics), ...fieldBytes(2, colors)]);
 }
 
@@ -187,9 +187,15 @@ function finishExternal(lines, transLines, provider, cb) {
   return true;
 }
 
-function fetchExternal(name, artist, durationMs, cb) { fetchNetease(name, artist, durationMs, cb); }
+function fetchExternal(name, artist, durationMs, cb) {
+  // 并行竞速四家，首个严格命中胜出，压低注入耗时赶在卡片区定型前
+  let done=false, pending=4;
+  const wrap=(lines,tr,prov)=>{ if(done) return; if(lines){done=true;cb(lines,tr,prov);} else if(--pending===0) cb(null); };
+  fetchNetease(name,artist,durationMs,wrap); fetchQQ(name,artist,durationMs,wrap);
+  fetchKugou(name,artist,durationMs,wrap); fetchLrclib(name,artist,durationMs,wrap);
+}
 function fetchNetease(name, artist, durationMs, cb) {
-  const next = () => fetchQQ(name, artist, durationMs, cb);
+  const next = () => cb(null);
   const q = encodeURIComponent(name + ' ' + artist);
   $httpClient.get({
     url: 'https://music.163.com/api/search/get?s=' + q + '&type=1&limit=5',
@@ -216,7 +222,7 @@ function fetchNetease(name, artist, durationMs, cb) {
   });
 }
 function fetchQQ(name, artist, durationMs, cb) {
-  const next = () => fetchKugou(name, artist, durationMs, cb);
+  const next = () => cb(null);
   const q = encodeURIComponent(name + ' ' + artist);
   const headers = { 'User-Agent': 'Mozilla/5.0', Referer: 'https://y.qq.com/portal/player.html' };
   $httpClient.get({
@@ -243,7 +249,7 @@ function fetchQQ(name, artist, durationMs, cb) {
   });
 }
 function fetchKugou(name, artist, durationMs, cb) {
-  const next = () => fetchLrclib(name, artist, durationMs, cb);
+  const next = () => cb(null);
   const q = encodeURIComponent(name + ' ' + artist);
   const headers = { 'User-Agent': 'Mozilla/5.0' };
   $httpClient.get({
@@ -438,7 +444,7 @@ function handleNoLyrics() {
   try {
     const c = typeof $persistentStore !== 'undefined' && $persistentStore.read(extKey);
     if (c) {
-      const j = JSON.parse(c);
+      const j = JSON.parse(c); if (j.l) { j.lines=j.l.map(x=>({t:x[0],w:x[1]})); j.translated=j.tr||null; j.provider=j.p; }
       if (j.lines && j.lines.length >= 8) {
         const body0 = buildResponse(j.lines, j.translated || null, j.provider);
         const headers0 = Object.assign({}, $response.headers || {}, {
@@ -474,7 +480,7 @@ function handleNoLyrics() {
       if (!lines) return $done({});
       // Loon http-response 改状态/头/体是顶层 {status,headers,body}；
       // {response:{...}} 是 http-request 的假响应格式，用在这里 404 不会变成 200（2026-12-31 实证）。
-      try { $persistentStore.write(JSON.stringify({ lines, translated: translated || null, provider }), extKey); } catch (e) {}
+      try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider }), extKey); } catch (e) {}
       const body = buildResponse(lines, translated, provider);
       const headers = Object.assign({}, $response.headers || {}, {
         'Content-Type': 'application/vnd.google.protobuf',
