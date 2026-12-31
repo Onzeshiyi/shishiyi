@@ -110,11 +110,14 @@ function buildResponse(lines, translated, providerName) {
 
 function parseLrc(lrc) {
   const out = [];
+  // LRC [offset:毫秒]：正值表示歌词整体提前，校准时减去
+  const om = (lrc || '').match(/\[offset:\s*([+-]?\d+)\]/i);
+  const offset = om ? +om[1] : 0;
   (lrc || '').split('\n').forEach(line => {
     const m = line.match(/\[(\d+):(\d+)(?:[.:](\d+))?\](.*)/);
     if (!m) return;
     const ms = (+m[1]) * 60000 + (+m[2]) * 1000 + (m[3] ? +((m[3] + '00').slice(0, 3)) : 0);
-    out.push({ t: ms, w: m[4].trim() });
+    out.push({ t: Math.max(0, ms - offset), w: m[4].trim() });
   });
   return out.sort((a, b) => a.t - b.t);
 }
@@ -130,7 +133,11 @@ function matchScore(title, artist, durMs, cTitle, cArtist, cDurMs) {
   return score;
 }
 function pickBest(list, title, artist, durMs, get) {
-  let best = null, bestScore = 39; // 至少歌名对上
+  // 证据 2026-12-31：《你的样子》孙露(245s) 网易云只搜到翻唱版(248s)，
+  // 旧阈值歌名对上就采用，翻唱版前奏不同导致歌词快 6-7 秒。
+  // 严格匹配：歌名精确+歌手对上，或歌名精确+时长差<3秒，才采用；否则落下一家
+  //（LRCLIB 有原唱精确版 245.0s，时间戳 50.86s 与截图 0:49 对齐）。
+  let best = null, bestScore = 69;
   list.forEach(item => { const g = get(item); const sc = matchScore(title, artist, durMs, g.title, g.artist, g.durMs); if (sc > bestScore) { bestScore = sc; best = item; } });
   return best;
 }
