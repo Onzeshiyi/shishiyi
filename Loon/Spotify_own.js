@@ -305,11 +305,15 @@ function maybeLrc(text) {
   const lines = parseLrc(text);
   return lines.length ? lines : parseLrc(b64decodeUtf8(text));
 }
+function isSyncedLines(lines) { return !!lines && lines.filter(l => l.t > 0).length >= 5; }
 function finishExternal(lines, transLines, provider, cb) {
   // 证据 2026-12-31：QQ 歌词响应仅 1157B 就被当成功、链路不再兜底，注入后无歌词卡。
   // 要求足够行数与文本量，短/空/纯署名歌词继续落下一家（酷狗/LRCLIB）。
   const useful = (lines || []).filter(l => l.w && l.w.trim());
   if (useful.length < 8 || useful.map(l => l.w).join('').length < 80) return false;
+  // 无时间戳纯文本歌词会让客户端判未同步：整页向下滚动、卡片不显示当前句
+  //（丁香花 21:13 截图）。拒绝纯文本，继续落下一家找同步版。
+  if (!isSyncedLines(useful)) return false;
   lines = useful;
   if (transLines && transLines.length) {
     const map = {}; transLines.forEach(l => map[l.t] = l.w);
@@ -704,7 +708,7 @@ function extCacheFresh(id) {
     const c = $persistentStore.read(extCacheKey(id));
     if (!c) return false;
     const j = JSON.parse(c);
-    if (j.l && j.l.length >= 8) {
+    if (j.l && j.l.length >= 8 && j.l.filter(x => x[0] > 0).length >= 5) {
       // 已缓存旧歌无颜色字段时不算新鲜，触发预取强制补封面色
       //（旧缓存卡片恒蓝灰，shi 2026-12-31 截图实证）；补色失败 6 小时内不重复阻塞
       if (j.c && j.c.length === 3) return true;
@@ -881,7 +885,7 @@ function prefetchTrack(id, cb) {
   } catch (e) {}
   // 补色暂停：已缓存歌词直接放行，不查 embed/封面色阻塞 ext-meta
   const cached = readExtCache(id);
-  if (cached && cached.l && cached.l.length >= 8) return cb();
+  if (cached && cached.l && cached.l.length >= 8 && cached.l.filter(x => x[0] > 0).length >= 5) return cb();
   fetchTrackMeta(id, (name, artist, dur, cover) => {
     if (!name) { try { $persistentStore.write(JSON.stringify({ none: Date.now() }), extCacheKey(id)); } catch (e) {} return cb(); }
     let color = null, lyricResult = null, fired = false;
@@ -1070,13 +1074,13 @@ function respondPlaceholder(name) {
   delete headers['content-length']; delete headers['Content-Encoding']; delete headers['content-encoding'];
   $done({ status: 200, headers, body, response: { status: 200, headers, body } });
 }
-function handleNoLyrics() {
+function handleNoLyrics(fallback) {
   const extKey = 'spotify-own-ext-' + trackId;
   try {
     const c = typeof $persistentStore !== 'undefined' && $persistentStore.read(extKey);
     if (c) {
       const j = JSON.parse(c); if (j.l) { j.lines=j.l.map(x=>({t:x[0],w:x[1]})); j.translated=j.tr||null; j.provider=j.p; }
-      if (j.lines && j.lines.length >= 8) {
+      if (j.lines && j.lines.length >= 8 && isSyncedLines(j.lines)) {
         const respondCached = color => {
           const body0 = buildResponse(j.lines, j.translated || null, j.provider, color || null, readVisualColor(trackId));
           const headers0 = Object.assign({}, $response.headers || {}, {
@@ -1098,13 +1102,13 @@ function handleNoLyrics() {
   // 证据：api.spotify.com/v1/tracks 用 spclient 请求头恒 404，四家歌词源根本没启动。
   // 改用公开 embed 页拿歌名/歌手/时长（免鉴权，实测含 title/artists/duration）。
   fetchTrackMeta(trackId, (name, artist, dur, cover) => {
-    if (!name) return respondPlaceholder('');
+    if (!name) return fallback ? fallback() : respondPlaceholder('');
     let color = null, lyricResult = null, fired = false;
     const finish = () => {
       if (fired || !lyricResult) return;
       fired = true;
       const [lines, translated, provider] = lyricResult;
-      if (!lines) return respondPlaceholder(name);
+      if (!lines) return fallback ? fallback() : respondPlaceholder(name);
       // Loon http-response 改状态/头/体是顶层 {status,headers,body}；
       // {response:{...}} 是 http-request 的假响应格式，用在这里 404 不会变成 200（2026-12-31 实证）。
       try { $persistentStore.write(JSON.stringify({ l: lines.map(x=>[x.t,x.w]), tr: translated || null, p: provider, c: color, ct: color ? undefined : Date.now() }), extKey); } catch (e) {}
@@ -1229,8 +1233,16 @@ try {
         return w ? dec(w.data) : '';
       });
       const hasAlt = lf.some(f => f.no === 9);
+      const syncField = lf.find(f => f.no === 1 && f.wt === 0);
+      const timedCount = lineFields.filter(f => { const t = parseFields(f.data).find(x => x.no === 1 && x.wt === 0); return t && t.v > 0; }).length;
+      const nativeUnsynced = words.some(w => w.trim()) && (!syncField || syncField.v !== 1 || timedCount === 0);
       const cjk = words.join('').match(/[\u4e00-\u9fff]/g) || [];
-      if (!words.some(w => w.trim()) || hasAlt || cjk.length > words.join('').length / 3) {
+      if (nativeUnsynced) {
+        // 原生未同步歌词（syncType!=1/无时间戳）：查外部同步版替换，
+        // 查不到才回退原生未同步，不丢歌词。丁香花原生 200 未同步实证。
+        handleNoLyrics(() => { const r = rewriteNativeColors(top); $done(r ? { body: new Uint8Array(r) } : {}); });
+      }
+      else if (!words.some(w => w.trim()) || hasAlt || cjk.length > words.join('').length / 3) {
         // 原生歌（中文/已有双语）也改卡片背景为官方 backgroundBase，不原样放行亮色
         const recolored = rewriteNativeColors(top);
         $done(recolored ? { body: new Uint8Array(recolored) } : {});
