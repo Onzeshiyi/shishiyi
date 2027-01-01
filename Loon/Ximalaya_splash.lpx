@@ -14,6 +14,9 @@ DOMAIN,adwbs.ximalaya.com,REJECT
 DOMAIN,adse.wsa.ximalaya.com,REJECT
 DOMAIN,adbehavior.wsa.ximalaya.com,REJECT
 DOMAIN,tmeadkg.y.qq.com,REJECT
+DOMAIN,mc.tencentmusic.com,REJECT
+DOMAIN,api.tencentmusic.com,REJECT
+DOMAIN-SUFFIX,rlose.com,REJECT
 DOMAIN,mon.toutiaocloud.com,REJECT
 DOMAIN,tnc3-alisc1.zijieapi.com,REJECT
 DOMAIN-SUFFIX,bvglb.com,REJECT
