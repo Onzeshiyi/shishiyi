@@ -10,6 +10,9 @@ DOMAIN-SUFFIX,adbehavior.ximalaya.com,REJECT
 DOMAIN-SUFFIX,open.ximalaya.com,REJECT
 DOMAIN-SUFFIX,upos-app.ximalaya.com,REJECT
 DOMAIN-SUFFIX,xdcs-collector.ximalaya.com,REJECT
+DOMAIN,adwbs.ximalaya.com,REJECT
+DOMAIN,adse.wsa.ximalaya.com,REJECT
+DOMAIN,adbehavior.wsa.ximalaya.com,REJECT
 DOMAIN,tmeadkg.y.qq.com,REJECT
 DOMAIN,mon.toutiaocloud.com,REJECT
 DOMAIN,tnc3-alisc1.zijieapi.com,REJECT
